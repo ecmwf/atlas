@@ -110,3 +110,10 @@ ecbuild_add_test( TARGET atlas_test_trans_mp
   ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
   CONDITION atlas_HAVE_ATLAS_TRANS
 )
+
+ecbuild_add_test( TARGET atlas_test_trans_mp_dirtrans
+  SOURCES   test_trans_mp_dirtrans.cc
+  LIBS      atlas
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
+  CONDITION atlas_HAVE_ATLAS_TRANS
+)

@@ -11,6 +11,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "atlas/array.h"
@@ -51,6 +52,7 @@ int fourier_truncation(const int truncation,  // truncation
 ///
 /// Inverse spherical harmonics transforms to any grid, derived from TransLocal ("local"), optimised for structured
 /// grids (global, or regional as a crop of a global grid). Unstructured grids are transformed point by point, in fp64.
+/// Direct transforms (and the adjoint of the inverse transforms) from Gaussian grids, global or cropped.
 ///
 /// Configuration:
 /// - "precision": "fp64" (default) or "fp32", the working precision on structured grids: Legendre polynomials (and
@@ -70,7 +72,26 @@ int fourier_truncation(const int truncation,  // truncation
 /// - "precompute": unstructured grids, polynomials of all points precomputed (default false)
 /// - "write_legendre", "export_legendre", "write_fft", "warning": as "local"
 ///
-/// Direct and adjoint transforms are not implemented.
+/// Direct transforms (Gaussian quadrature, with the Legendre tables and products of the inverse transforms):
+/// - "dirtrans_accumulation": precision fp32, "fp64" (default: the products of the fp32 polynomials accumulated in
+///   fp64, from fp64 Fourier coefficients) or "working" (all fp32)
+/// - "dirtrans_remove_mean": the (area-weighted) mean of each field removed before the transform, in fp64, and added
+///   back to its (0, 0) coefficient (default true): rounding errors relative to the field's variations, not its mean
+/// - "regional_dirtrans": cropped grids, whose fields have no unique spherical harmonics, required:
+///   - "fill": the fields extended to the global grid, from the nearest point of the area (row nearest in latitude,
+///     then longitude) tapered to the area mean (winds: to zero) over "fill_width" degrees (default 720 / truncation, two of the shortest wavelengths),
+///     then transformed: no edge, so little ringing (for filtering or smoothing)
+///   - "least_squares": the coefficients whose inverse transform best matches the area, regularised:
+///     min |A s - g|^2 + lambda N |L s|^2, with A the (cropped) inverse transform, N the number of points of the global
+///     grid and L^2 = diag(1 + (n (n + 1) / (T (T + 1)))^2) (winds: in stream function/velocity potential), by
+///     (Jacobi-preconditioned) conjugate gradients from "fill"; "least_squares_lambda" (default 1e-6),
+///     "least_squares_tolerance" (relative residual of the normal equations, default 1e-6),
+///     "least_squares_max_iterations" (default 100). Coefficients barely present in the area are held by the
+///     regularisation only: iterations grow as lambda^-1/2, the area's fit converging well before
+/// - "missing_values": grid points that are NaN (missing values), for direct transforms: "throw" (default) or
+///   "least_squares" (as regional_dirtrans "least_squares", fitting the other points only, from the fields with their
+///   missing values set to their mean; winds: a point missing in u or v is missing in both; cropped grids need
+///   regional_dirtrans "least_squares")
 
 class TransMP : public trans::TransImpl {
 public:
@@ -163,6 +184,23 @@ public:
                               double divergence_spectra[],
                               const eckit::Configuration& = util::NoConfig()) const override;
 
+    /// Direct transform of scalar fields held separately (one pointer per field, see TransImpl), read and written in
+    /// place
+    virtual void dirtrans(const int nb_scalar_fields, const double* const gp_fields[], double* const scalar_spectra[],
+                          const eckit::Configuration& = util::NoConfig()) const override;
+
+    /// Direct transform of scalar and wind fields held separately (one pointer per field, see TransImpl): u of each
+    /// pair, then v of each pair, then the scalars
+    virtual void dirtrans(const int nb_scalar_fields, const int nb_vordiv_fields, const double* const gp_fields[],
+                          double* const scalar_spectra[], double* const vorticity_spectra[],
+                          double* const divergence_spectra[], const eckit::Configuration& = util::NoConfig()) const override;
+
+    virtual void dirtrans(const int nb_fields, const double scalar_fields[], double scalar_spectra[],
+                          const eckit::Configuration& = util::NoConfig()) const override;
+
+    virtual void dirtrans(const int nb_fields, const double wind_fields[], double vorticity_spectra[],
+                          double divergence_spectra[], const eckit::Configuration& = util::NoConfig()) const override;
+
     // -- NOT SUPPORTED -- //
 
     virtual void dirtrans(const Field& gpfield, Field& spfield,
@@ -183,12 +221,6 @@ public:
     virtual void dirtrans_wind2vordiv_adj(const Field& spvor, const Field& spdiv, Field& gpwind,
                                           const eckit::Configuration& = util::NoConfig()) const override;
 
-    virtual void dirtrans(const int nb_fields, const double scalar_fields[], double scalar_spectra[],
-                          const eckit::Configuration& = util::NoConfig()) const override;
-
-    virtual void dirtrans(const int nb_fields, const double wind_fields[], double vorticity_spectra[],
-                          double divergence_spectra[], const eckit::Configuration& = util::NoConfig()) const override;
-
 private:
     // Fourier coefficients layout: zonal wavenumber slowest, so that the Legendre transform (per wavenumber) writes
     // contiguously, while the FFT input copy (per latitude) reads strided; measured 3-10% faster overall than the
@@ -208,8 +240,23 @@ private:
         T operator[](size_t i) const { return data[i * stride]; }
     };
 
+    // Spectral coefficients written by the direct (and adjoint) transforms, layout as SpectralField
+    template <typename T>
+    struct SpectralOutput {
+        T* data;
+        size_t stride;
+        int truncation;
+        T& operator[](size_t i) const { return data[i * stride]; }
+    };
+
     template <typename T>
     static std::vector<SpectralField<T>> interleaved(const T spectra[], int nb_fields, int truncation);
+
+    template <typename T>
+    static std::vector<SpectralOutput<T>> interleaved_output(T spectra[], int nb_fields, int truncation);
+
+    template <typename T>
+    static std::vector<SpectralOutput<T>> separate_output(T* const spectra[], int nb_fields, int truncation);
 
     template <typename T>
     static std::vector<SpectralField<T>> separate(const T* const spectra[], int nb_fields, int truncation);
@@ -262,6 +309,67 @@ private:
     template <typename SpValue, typename UVValue>
     void vordiv_to_UV(const SpectralField<SpValue>& vorticity, const SpectralField<SpValue>& divergence, UVValue U[],
                       UVValue V[]) const;
+
+    // -- direct transforms, and the adjoint of the inverse transforms --
+
+    enum class Direction
+    {
+        direct,  // Gaussian quadrature (global grids)
+        adjoint  // the transpose of invtrans (global or cropped grids)
+    };
+
+    // u, v (of each pair) and scalars, to vorticity/divergence pairs and scalars
+    template <typename IOValue>
+    void dirtrans_fields(const int nb_scalar_fields, const int nb_vordiv_fields, const IOValue* const gp_fields[],
+                         const std::vector<SpectralOutput<IOValue>>& scalars,
+                         const std::vector<SpectralOutput<IOValue>>& vorticity,
+                         const std::vector<SpectralOutput<IOValue>>& divergence, Direction) const;
+
+    // The first nb_wind_fields fields are u, v, to the spectra of u / cos(lat), v / cos(lat) (direct), or the adjoint
+    // of the inverse transform of U, V (adjoint); in the working precision Value, accumulated in Acc
+    template <typename IOValue>
+    void dirtrans_structured_dispatch(const IOValue* const gp_fields[], const int nb_wind_fields,
+                                      const std::vector<SpectralOutput<IOValue>>& spectra, Direction) const;
+
+    template <typename Value, typename Acc, typename IOValue>
+    void dirtrans_structured(const IOValue* const gp_fields[], const int nb_wind_fields,
+                             const std::vector<SpectralOutput<IOValue>>& spectra, Direction) const;
+
+    template <typename Acc, typename GpValue>
+    void dirtrans_fourier(const int nlats, const StructuredGrid& g, const int nb_fields, const int nb_wind_fields,
+                          const GpValue* const gp_fields[], const std::vector<double>& means, Acc scl_fourier[],
+                          Direction) const;
+
+    template <typename Value, typename Acc, typename SpValue>
+    void dirtrans_legendre(const int nlats, const Acc scl_fourier[], const std::vector<SpectralOutput<SpValue>>& spectra,
+                           Direction) const;
+
+    // Vorticity/divergence of one pair from the spectra of u / cos(lat), v / cos(lat) (up to truncation_ + 1), and
+    // the transpose of vordiv_to_UV
+    template <typename SpValue>
+    void UV_to_vordiv(const SpValue Uc[], const SpValue Vc[], const SpectralOutput<SpValue>& vorticity,
+                      const SpectralOutput<SpValue>& divergence) const;
+
+    template <typename SpValue>
+    void vordiv_to_UV_adjoint(const SpValue U[], const SpValue V[], const SpectralOutput<SpValue>& vorticity,
+                              const SpectralOutput<SpValue>& divergence) const;
+
+    // cropped grids
+    template <typename IOValue>
+    void dirtrans_fill(const int nb_scalar_fields, const int nb_vordiv_fields, const IOValue* const gp_fields[],
+                       const std::vector<SpectralOutput<IOValue>>& scalars,
+                       const std::vector<SpectralOutput<IOValue>>& vorticity,
+                       const std::vector<SpectralOutput<IOValue>>& divergence) const;
+
+    // cropped grids, and missing values (NaN; mask: fit only the points that are not)
+    template <typename IOValue>
+    void dirtrans_least_squares(const int nb_scalar_fields, const int nb_vordiv_fields,
+                                const IOValue* const gp_fields[], const std::vector<SpectralOutput<IOValue>>& scalars,
+                                const std::vector<SpectralOutput<IOValue>>& vorticity,
+                                const std::vector<SpectralOutput<IOValue>>& divergence, bool mask = false) const;
+
+    void dirtrans_setup() const;            // Gaussian weights (once, on the first direct transform)
+    const TransMP& global_transform() const;  // cropped grids: the transform of the global grid (once)
 
     bool warning(const eckit::Configuration& = util::NoConfig()) const;
 
@@ -322,6 +430,27 @@ private:
     // vorticity/divergence to U/V coefficients (Temperton 1991, eq. 2.12-2.13), up to truncation_ + 1
     std::vector<double> vordiv_epsilon_;
     std::vector<double> vordiv_laplacian_inverse_;
+
+    // direct transforms
+    util::Config config_;  // of the transform (for the global transform of cropped grids)
+    bool dirtrans_accumulation_fp64_;
+    bool dirtrans_remove_mean_;
+    enum class RegionalDirtrans
+    {
+        none,
+        fill,
+        least_squares
+    } regional_dirtrans_;
+    double fill_width_;  // degrees
+    double least_squares_lambda_;
+    double least_squares_tolerance_;
+    int least_squares_max_iterations_;
+    bool missing_values_least_squares_;  // or throw
+
+    mutable std::once_flag dirtrans_once_;
+    mutable std::vector<double> gaussian_weights_;  // per Legendre latitude (hemisphere, from the pole), sum 1/2
+    mutable std::once_flag global_once_;
+    mutable std::unique_ptr<TransMP> global_;
 };
 
 //-----------------------------------------------------------------------------
