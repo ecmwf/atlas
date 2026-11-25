@@ -9,234 +9,227 @@
  * does it submit to any jurisdiction.
  */
 
+#include "atlas/trans/mp/LegendrePolynomialsMP.h"
+
+#include <algorithm>
 #include <cmath>
 #include <limits>
-
-#include "atlas/array.h"
-#include "atlas/parallel/mpi/mpi.h"
-#include "atlas/trans/mp/LegendrePolynomialsMP.h"
 
 namespace atlas {
 namespace trans::mp {
 
+namespace {
+
+size_t idxmn(size_t trc, size_t jm, size_t jn) {
+    return (2 * trc + 3 - jm) * jm / 2 + jn - jm;
+}
+
+size_t idxzfn(size_t trc, size_t jn, size_t jk) {
+    return jk + (trc + 1) * jn;
+}
+
+}  // namespace
+
 //-----------------------------------------------------------------------------
 
-void compute_zfn(const int trc, double zfn[]) {
-    auto idxzfn = [&](int jn, int jk) { return jk + (trc + 1) * jn; };
-    int iodd    = 0;
+LegendrePolynomialsWorkspace::LegendrePolynomialsWorkspace(int _trc):
+    trc(_trc),
+    zfn((trc + 1) * (trc + 1), 0.),
+    recur((trc + 2) * (trc + 1) / 2),
+    vsin((trc + 1) * batch),
+    vcos((trc + 1) * batch) {
     // Compute coefficients for Taylor series in Belousov (19) and (21)
     // Belousov, Swarztrauber use zfn[0]=std::sqrt(2.)
     // IFS normalisation chosen to be 0.5*Integral(Pnm**2) = 1
-    zfn[idxzfn(0, 0)] = 2.;
+    zfn[idxzfn(trc, 0, 0)] = 2.;
     for (int jn = 1; jn <= trc; ++jn) {
-        double zfnn = zfn[idxzfn(0, 0)];
+        double zfnn = zfn[idxzfn(trc, 0, 0)];
         for (int jgl = 1; jgl <= jn; ++jgl) {
             zfnn *= std::sqrt(1. - 0.25 / (jgl * jgl));
         }
-        iodd                = jn % 2;
-        zfn[idxzfn(jn, jn)] = zfnn;
+        const int iodd           = jn % 2;
+        zfn[idxzfn(trc, jn, jn)] = zfnn;
         for (int jgl = 2; jgl <= jn - iodd; jgl += 2) {
             double zfjn = ((jgl - 1.) * (2. * jn - jgl + 2.));  // new factor numerator
             double zfjd = (jgl * (2. * jn - jgl + 1.));         // new factor denominator
 
-            zfn[idxzfn(jn, jn - jgl)] = zfn[idxzfn(jn, jn - jgl + 2)] * zfjn / zfjd;
+            zfn[idxzfn(trc, jn, jn - jgl)] = zfn[idxzfn(trc, jn, jn - jgl + 2)] * zfjn / zfjd;
+        }
+    }
+
+    // General recurrence (Belousov, equation 17): coefficients depend on (m, n) only, so they are computed once
+    // instead of for every latitude (where their divisions and square roots dominated the cost)
+    for (int jm = 2; jm < trc; ++jm) {
+        for (int jn = jm + 1; jn <= trc; ++jn) {
+            double cn = ((2. * jn + 1.) * (jn + jm - 3.) * (jn + jm - 1.));  // numerator of c in Belousov
+            double cd = ((2. * jn - 3.) * (jn + jm - 2.) * (jn + jm));       // denominator of c in Belousov
+            double dn = ((2. * jn + 1.) * (jn - jm + 1.) * (jn + jm - 1.));  // numerator of d in Belousov
+            double dd = ((2. * jn - 1.) * (jn + jm - 2.) * (jn + jm));       // denominator of d in Belousov
+            double en = ((2. * jn + 1.) * (jn - jm));                        // numerator of e in Belousov
+            double ed = ((2. * jn - 1.) * (jn + jm));                        // denominator of e in Belousov
+
+            recur[idxmn(trc, jm, jn)] = {std::sqrt(cn / cd), std::sqrt(dn / dd), std::sqrt(en / ed)};
         }
     }
 }
 
-void compute_legendre_polynomials_lat(const int trc,     // truncation (in)
-                                      const double lat,  // latitude in radians (in)
-                                      double legpol[],   // legendre polynomials
-                                      double zfn[],
-                                      LegendrePolynomialsWorkspace& w // workspace to avoid allocations
-                                      ) {
-    auto idxmn  = [&](int jm, int jn) { return (2 * trc + 3 - jm) * jm / 2 + jn - jm; };
-    auto idxzfn = [&](int jn, int jk) { return jk + (trc + 1) * jn; };
-    {  //ATLAS_TRACE( "compute Legendre polynomials" );
-        // --------------------
-        // 1. First two columns
-        // --------------------
-        double zdlx1            = (M_PI_2 - lat);               // theta
-        double zdlx             = std::cos(zdlx1);              // cos(theta)
-        volatile double zdlsita = std::sqrt(1. - zdlx * zdlx);  // sin(theta) (this is how trans library does it)
+namespace {
 
-        legpol[idxmn(0, 0)] = 1.;
-        w.vsin.resize(trc+1);
-        w.vcos.resize(trc+1);
+// Legendre polynomials at B latitudes at once, legpol[idx * B + b] for latitude b: each latitude's recurrence along n
+// is a serial dependency chain (latency-bound), while different latitudes are independent, so innermost loops over
+// latitudes vectorise. Each latitude goes through exactly the operations of the one-latitude computation.
+template <int B>
+void compute_legendre_polynomials_lats(const double lats[], double legpol[], LegendrePolynomialsWorkspace& w) {
+    static_assert(B > 0 && B <= LegendrePolynomialsWorkspace::batch);
+    const int trc     = w.trc;
+    const double* zfn = w.zfn.data();
+    auto idx          = [trc](int jm, int jn) { return idxmn(trc, jm, jn) * B; };
+    auto zfn_idx      = [trc](int jn, int jk) { return idxzfn(trc, jn, jk); };
+    double* vsin      = w.vsin.data();  // [j * B + b]
+    double* vcos      = w.vcos.data();
+
+    // --------------------
+    // 1. First two columns
+    // --------------------
+    double zdlx[B];
+    double zdlsita[B];
+    double zdl1sita[B];
+    for (int b = 0; b < B; ++b) {
+        double zdlx1      = (M_PI_2 - lats[b]);                 // theta
+        zdlx[b]           = std::cos(zdlx1);                    // cos(theta)
+        volatile double s = std::sqrt(1. - zdlx[b] * zdlx[b]);  // sin(theta) (this is how trans library does it)
+        zdlsita[b]        = s;
+
+        legpol[idx(0, 0) + b] = 1.;
         for (int j = 1; j <= trc; j++) {
-            w.vsin[j] = std::sin(j * zdlx1);
-            w.vcos[j] = std::cos(j * zdlx1);
+            vsin[j * B + b] = std::sin(j * zdlx1);
+            vcos[j * B + b] = std::cos(j * zdlx1);
         }
 
-        double zdl1sita = 0.;
+        zdl1sita[b] = 0.;
         // if we are less than 1 meter from the pole,
-        if (std::abs(zdlsita) <= std::sqrt(std::numeric_limits<double>::epsilon())) {
-            zdlx    = 1.;
-            zdlsita = 0.;
+        if (std::abs(zdlsita[b]) <= std::sqrt(std::numeric_limits<double>::epsilon())) {
+            zdlx[b]    = 1.;
+            zdlsita[b] = 0.;
         }
         else {
-            zdl1sita = 1. / zdlsita;
+            zdl1sita[b] = 1. / zdlsita[b];
         }
+    }
 
-        // ordinary Legendre polynomials from series expansion
-        // ---------------------------------------------------
-
-        // even N
-        for (int jn = 2; jn <= trc; jn += 2) {
-            double zdlk   = 0.5 * zfn[idxzfn(jn, 0)];
-            double zdlldn = 0.0;
-            double zdsq   = 1. / std::sqrt(jn * (jn + 1.));
-            // represented by only even k
-            for (int jk = 2; jk <= jn; jk += 2) {
+    // ordinary Legendre polynomials from series expansion, even N (only even k) and odd N (only odd k)
+    // ---------------------------------------------------------------------------------------------
+    for (int jn = 1; jn <= trc; ++jn) {
+        const bool even = jn % 2 == 0;
+        double zdlk[B];
+        double zdlldn[B];
+        double zdsq = 1. / std::sqrt(jn * (jn + 1.));
+        for (int b = 0; b < B; ++b) {
+            zdlk[b]   = even ? 0.5 * zfn[zfn_idx(jn, 0)] : 0.;
+            zdlldn[b] = 0.0;
+        }
+        for (int jk = even ? 2 : 1; jk <= jn; jk += 2) {
+            for (int b = 0; b < B; ++b) {
                 // normalised ordinary Legendre polynomial == \overbar{P_n}^0
-                zdlk = zdlk + zfn[idxzfn(jn, jk)] * w.vcos[jk];
+                zdlk[b] = zdlk[b] + zfn[zfn_idx(jn, jk)] * vcos[jk * B + b];
                 // normalised associated Legendre polynomial == \overbar{P_n}^1
-                zdlldn = zdlldn + zdsq * zfn[idxzfn(jn, jk)] * jk * w.vsin[jk];
-            }
-            legpol[idxmn(0, jn)] = zdlk;
-            legpol[idxmn(1, jn)] = zdlldn;
-        }
-
-        // odd N
-        for (int jn = 1; jn <= trc; jn += 2) {
-            zfn[idxzfn(jn, 0)] = 0.;
-            double zdlk        = 0.;
-            double zdlldn      = 0.0;
-            double zdsq        = 1. / std::sqrt(jn * (jn + 1.));
-            // represented by only even k
-            for (int jk = 1; jk <= jn; jk += 2) {
-                // normalised ordinary Legendre polynomial == \overbar{P_n}^0
-                zdlk = zdlk + zfn[idxzfn(jn, jk)] * w.vcos[jk];
-                // normalised associated Legendre polynomial == \overbar{P_n}^1
-                zdlldn = zdlldn + zdsq * zfn[idxzfn(jn, jk)] * jk * w.vsin[jk];
-            }
-            legpol[idxmn(0, jn)] = zdlk;
-            legpol[idxmn(1, jn)] = zdlldn;
-        }
-
-        // --------------------------------------------------------------
-        // 2. Diagonal (the terms 0,0 and 1,1 have already been computed)
-        //    Belousov, equation (23)
-        // --------------------------------------------------------------
-
-        double zdls = zdl1sita * std::numeric_limits<double>::min();
-        for (int jn = 2; jn <= trc; ++jn) {
-            double sq = std::sqrt((2. * jn + 1.) / (2. * jn));
-
-            legpol[idxmn(jn, jn)] = legpol[idxmn(jn - 1, jn - 1)] * zdlsita * sq;
-            if (std::abs(legpol[idxmn(jn, jn)]) < zdls) {
-                legpol[idxmn(jn, jn)] = 0.0;
+                zdlldn[b] = zdlldn[b] + zdsq * zfn[zfn_idx(jn, jk)] * jk * vsin[jk * B + b];
             }
         }
+        for (int b = 0; b < B; ++b) {
+            legpol[idx(0, jn) + b] = zdlk[b];
+            legpol[idx(1, jn) + b] = zdlldn[b];
+        }
+    }
 
-        // ---------------------------------------------
-        // 3. General recurrence (Belousov, equation 17)
-        // ---------------------------------------------
+    // --------------------------------------------------------------
+    // 2. Diagonal (the terms 0,0 and 1,1 have already been computed)
+    //    Belousov, equation (23)
+    // --------------------------------------------------------------
+    for (int jn = 2; jn <= trc; ++jn) {
+        double sq = std::sqrt((2. * jn + 1.) / (2. * jn));
+        for (int b = 0; b < B; ++b) {
+            double& p = legpol[idx(jn, jn) + b];
+            p         = legpol[idx(jn - 1, jn - 1) + b] * zdlsita[b] * sq;
+            if (std::abs(p) < zdl1sita[b] * std::numeric_limits<double>::min()) {
+                p = 0.0;
+            }
+        }
+    }
 
-        for (int jn = 3; jn <= trc; ++jn) {
-            for (int jm = 2; jm < jn; ++jm) {
-                double cn = ((2. * jn + 1.) * (jn + jm - 3.) * (jn + jm - 1.));  // numerator of c in Belousov
-                double cd = ((2. * jn - 3.) * (jn + jm - 2.) * (jn + jm));       // denominator of c in Belousov
-                double dn = ((2. * jn + 1.) * (jn - jm + 1.) * (jn + jm - 1.));  // numerator of d in Belousov
-                double dd = ((2. * jn - 1.) * (jn + jm - 2.) * (jn + jm));       // denominator of d in Belousov
-                double en = ((2. * jn + 1.) * (jn - jm));                        // numerator of e in Belousov
-                double ed = ((2. * jn - 1.) * (jn + jm));                        // denominator of e in Belousov
-
-                legpol[idxmn(jm, jn)] = std::sqrt(cn / cd) * legpol[idxmn(jm - 2, jn - 2)] -
-                                        std::sqrt(dn / dd) * legpol[idxmn(jm - 2, jn - 1)] * zdlx +
-                                        std::sqrt(en / ed) * legpol[idxmn(jm, jn - 1)] * zdlx;
+    // ---------------------------------------------
+    // 3. General recurrence (Belousov, equation 17)
+    // ---------------------------------------------
+    // P(m, n) depends on P(m - 2, n - 2), P(m - 2, n - 1) and P(m, n - 1): traversing m then n satisfies these, and
+    // reads/writes memory contiguously (the opposite order strides across the triangle at every step)
+    for (int jm = 2; jm < trc; ++jm) {
+        const auto* r  = w.recur.data() + idxmn(trc, jm, jm + 1);
+        const auto* p2 = legpol + idx(jm - 2, jm - 1);  // P(m - 2, n - 2), from n = m + 1
+        auto* p        = legpol + idx(jm, jm + 1);
+        for (int jn = jm + 1; jn <= trc; ++jn, ++r, p2 += B, p += B) {
+            for (int b = 0; b < B; ++b) {
+                p[b] = r->c * p2[b] - r->d * p2[B + b] * zdlx[b] + r->e * p[b - B] * zdlx[b];
             }
         }
     }
 }
 
+}  // namespace
 
+void compute_legendre_polynomials_lat(const double lat, double legpol[], LegendrePolynomialsWorkspace& w) {
+    compute_legendre_polynomials_lats<1>(&lat, legpol, w);
+}
+
+
+template <typename Value>
 void compute_legendre_polynomials(
-    const int truncation,     // truncation (in)
-    const int nlats,          // number of latitudes
-    const double lats[],      // latitudes in radians (in)
-    double leg_sym[],         // values of associated Legendre functions, symmetric part
-    double leg_asym[],        // values of associated Legendre functions, asymmetric part
-    size_t leg_start_sym[],   // start indices for different zonal wave numbers, symmetric part
-    size_t leg_start_asym[])  // start indices for different zonal wave numbers, asymmetric part
+    const int truncation,           // truncation (in)
+    const int nlats,                // number of latitudes
+    const double lats[],            // latitudes in radians (in)
+    Value leg_sym[],                // values of associated Legendre functions, symmetric part
+    Value leg_asym[],               // values of associated Legendre functions, asymmetric part
+    const size_t leg_start_sym[],   // start indices for different zonal wave numbers, symmetric part
+    const size_t leg_start_asym[])  // start indices for different zonal wave numbers, asymmetric part
 {
-    size_t trc           = static_cast<size_t>(truncation);
-    size_t legendre_size = (trc + 2) * (trc + 1) / 2;
-    std::vector<double> legpol(legendre_size);
-    std::vector<double> zfn((trc + 1) * (trc + 1));
-    auto idxmn = [&](size_t jm, size_t jn) { return (2 * trc + 3 - jm) * jm / 2 + jn - jm; };
-    compute_zfn(truncation, zfn.data());
-
+    constexpr int B = LegendrePolynomialsWorkspace::batch;
+    const auto trc  = static_cast<size_t>(truncation);
+    std::vector<double> legpol((trc + 2) * (trc + 1) / 2 * B);
     LegendrePolynomialsWorkspace w{truncation};
 
-    // Loop over latitudes:
-    for (size_t jlat = 0; jlat < size_t(nlats); ++jlat) {
-        // compute legendre polynomials for current latitude:
-        compute_legendre_polynomials_lat(truncation, lats[jlat], legpol.data(), zfn.data(), w);
+    // Loop over batches of latitudes (the last one padded with its last latitude)
+    for (size_t jlat0 = 0; jlat0 < size_t(nlats); jlat0 += B) {
+        const size_t nb = std::min(size_t(B), size_t(nlats) - jlat0);
+        double batch_lats[B];
+        for (size_t b = 0; b < size_t(B); ++b) {
+            batch_lats[b] = lats[jlat0 + std::min(b, nb - 1)];
+        }
+        compute_legendre_polynomials_lats<B>(batch_lats, legpol.data(), w);
 
-        // split polynomials into symmetric and antisymmetric parts:
-        {
-            //ATLAS_TRACE( "add to global arrays" );
-
+        // split polynomials into symmetric and antisymmetric parts (even and odd n - m), per zonal wavenumber m a
+        // column-major matrix of (n, latitude), with n in descending order.
+        // The choice of descending order (as the IFS trans library) is because it should be more accurate (higher
+        // wavenumbers have smaller contributions); TransMP::invtrans_legendre splits the spectral data accordingly.
+        for (size_t b = 0; b < nb; ++b) {
+            const size_t jlat = jlat0 + b;
             for (size_t jm = 0; jm <= trc; jm++) {
-                size_t is1 = 0, ia1 = 0;
-                for (size_t jn = jm; jn <= trc; jn++) {
-                    (jn - jm) % 2 ? ia1++ : is1++;
-                }
+                const size_t nsym  = (trc - jm + 2) / 2;  // number of even n - m
+                const size_t nasym = (trc - jm + 1) / 2;  // number of odd n - m
 
-                size_t is2 = 0, ia2 = 0;
-                // the choice between the following two code lines determines whether
-                // total wavenumbers are summed in an ascending or descending order.
-                // The trans library in IFS uses descending order because it should
-                // be more accurate (higher wavenumbers have smaller contributions).
-                // This also needs to be changed when splitting the spectral data in
-                // TransMP::invtrans_uv!
-                //for ( int jn = jm; jn <= trc; jn++ ) {
-                for (long ljn = long(trc), ljm = long(jm); ljn >= ljm; ljn--) {
-                    size_t jn = size_t(ljn);
-                    if ((jn - jm) % 2 == 0) {
-                        size_t is   = leg_start_sym[jm] + is1 * jlat + is2++;
-                        leg_sym[is] = legpol[idxmn(jm, jn)];
-                    }
-                    else {
-                        size_t ia    = leg_start_asym[jm] + ia1 * jlat + ia2++;
-                        leg_asym[ia] = legpol[idxmn(jm, jn)];
-                    }
+                Value* sym  = leg_sym + leg_start_sym[jm] + nsym * jlat;
+                Value* asym = leg_asym + leg_start_asym[jm] + nasym * jlat;
+                for (size_t jn = trc + 1; jn-- > jm;) {
+                    ((jn - jm) % 2 == 0 ? *sym++ : *asym++) = static_cast<Value>(legpol[idxmn(trc, jm, jn) * B + b]);
                 }
             }
         }
     }
 }
 
-void compute_legendre_polynomials_all(const int truncation,  // truncation (in)
-                                      const int nlats,       // number of latitudes
-                                      const double lats[],   // latitudes in radians (in)
-                                      double legendre[])     // legendre polynomials for all latitudes
-{
-    size_t trc           = static_cast<size_t>(truncation);
-    size_t legendre_size = (trc + 2) * (trc + 1) / 2;
-    std::vector<double> legpol(legendre_size);
-    std::vector<double> zfn((trc + 1) * (trc + 1));
-    auto idxmn  = [&](size_t jm, size_t jn) { return (2 * trc + 3 - jm) * jm / 2 + jn - jm; };
-    auto idxmnl = [&](size_t jm, size_t jn, size_t jlat) {
-        return (2 * trc + 3 - jm) * jm / 2 * nlats + jlat * (trc - jm + 1) + jn - jm;
-    };
-    compute_zfn(truncation, zfn.data());
+template void compute_legendre_polynomials<double>(const int, const int, const double[], double[], double[],
+                                                   const size_t[], const size_t[]);
+template void compute_legendre_polynomials<float>(const int, const int, const double[], float[], float[],
+                                                  const size_t[], const size_t[]);
 
-    LegendrePolynomialsWorkspace w{truncation};
-
-    // Loop over latitudes:
-    for (size_t jlat = 0; jlat < nlats; ++jlat) {
-        // compute legendre polynomials for current latitude:
-        compute_legendre_polynomials_lat(truncation, lats[jlat], legpol.data(), zfn.data(), w);
-
-        for (size_t jm = 0; jm <= trc; ++jm) {
-            for (size_t jn = jm; jn <= trc; ++jn) {
-                legendre[idxmnl(jm, jn, jlat)] = legpol[idxmn(jm, jn)];
-            }
-        }
-    }
-}  // namespace trans
 
 // --------------------------------------------------------------------------------------------------------------------
 
