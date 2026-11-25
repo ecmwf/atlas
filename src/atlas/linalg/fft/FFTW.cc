@@ -66,10 +66,31 @@ struct FFTW_Plan {
         constructed_ = true;
     }
 
+    void create_forward_r2c(size_t size_in, double* in, std::complex<double>* out) {
+        ATLAS_TRACE("FFTW::create_plan_forward_r2c");
+        std::lock_guard lock(fftw_planner_mutex());
+        plan = fftw_plan_dft_r2c_1d(size_in, in, reinterpret_cast<fftw_complex*>(out), fftw_plan_flags);
+        constructed_ = true;
+    }
+    void create_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, double* in, std::complex<double>* out) {
+        ATLAS_TRACE("FFTW::create_plan_forward_r2c");
+        constexpr int rank = 1;
+        const int n[] = {static_cast<int>(size_in)};
+        std::lock_guard lock(fftw_planner_mutex());
+        plan = fftw_plan_many_dft_r2c(rank, n, howmany, in, nullptr, 1, static_cast<int>(dist_in),
+            reinterpret_cast<fftw_complex*>(out), nullptr, 1, static_cast<int>(dist_out), fftw_plan_flags);
+        constructed_ = true;
+    }
+
     void inverse_c2r(std::complex<double>* in, double* out) {
         ATLAS_TRACE("FFTW::inverse_c2r");
         ATLAS_ASSERT(constructed_);
         fftw_execute_dft_c2r(plan, reinterpret_cast<fftw_complex*>(in), out);
+    }
+    void forward_r2c(double* in, std::complex<double>* out) {
+        ATLAS_TRACE("FFTW::forward_r2c");
+        ATLAS_ASSERT(constructed_);
+        fftw_execute_dft_r2c(plan, in, reinterpret_cast<fftw_complex*>(out));
     }
 
     void destroy() {
@@ -90,6 +111,15 @@ struct FFTW_Plan {
         THROW_ATLAS_FFTW_NOT_SUPPORTED();
     }
     void create_inverse_c2r_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, std::complex<double>* in, double* out) {
+        THROW_ATLAS_FFTW_NOT_SUPPORTED();
+    }
+    void forward_r2c(double* in, std::complex<double>* out) {
+        THROW_ATLAS_FFTW_NOT_SUPPORTED();
+    }
+    void create_forward_r2c(size_t size_in, double* in, std::complex<double>* out) {
+        THROW_ATLAS_FFTW_NOT_SUPPORTED();
+    }
+    void create_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, double* in, std::complex<double>* out) {
         THROW_ATLAS_FFTW_NOT_SUPPORTED();
     }
 #endif
@@ -131,6 +161,40 @@ struct FFTW::FFTW_Plans {
         }
         return *(it->second);
     }
+
+    // forward plans: keys as the inverse ones, with the direction bit clear
+    FFTW_Plan& get_plan_forward(size_t size_in, double* in, std::complex<double>* out) const {
+        std::lock_guard lock(fftw_plans_mutex);
+
+        bool inverse = false;
+        bool inplace = (static_cast<void*>(in) == static_cast<void*>(out));
+        bool aligned = ((reinterpret_cast<size_t>(in) & 15) | (reinterpret_cast<size_t>(out) & 15)) == 0;
+        int n1 = size_in;
+        std::int64_t key = ((n1 << 3) | (inverse << 2) | (inplace << 1) | aligned) << 1;
+        auto it = fftw_plans_.find(key);
+        if (it == fftw_plans_.end()) {
+            it = fftw_plans_.emplace(key, new FFTW_Plan()).first;
+            it->second->create_forward_r2c(size_in, in, out);
+        }
+        return *(it->second);
+    }
+
+    FFTW_Plan& get_plan_forward_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, double* in, std::complex<double>* out) const {
+        std::lock_guard lock(fftw_plans_mutex);
+
+        bool inverse = false;
+        bool inplace = (static_cast<void*>(in) == static_cast<void*>(out));
+        bool aligned = ((reinterpret_cast<size_t>(in) & 15) | (reinterpret_cast<size_t>(out) & 15)) == 0;
+        int n0 = howmany;
+        int n1 = size_in;
+        std::int64_t key = (((((std::int64_t)n0) << 30) | (n1 << 3) | (inverse << 2) | (inplace << 1) | aligned) << 1) + 1;
+        auto it = fftw_plans_.find(key);
+        if (it == fftw_plans_.end()) {
+            it = fftw_plans_.emplace(key, new FFTW_Plan()).first;
+            it->second->create_forward_r2c_many(howmany, size_in, dist_in, dist_out, in, out);
+        }
+        return *(it->second);
+    }
 };
 
 FFTW::FFTW() {
@@ -152,6 +216,19 @@ void FFTW::do_inverse_c2r(size_t size_out, std::complex<double>* in, double* out
 }
 void FFTW::do_inverse_c2r_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, std::complex<double>* in, double* out) const {
     plans_->get_plan_many(howmany, size_in, size_out, dist_in, dist_out, in, out).inverse_c2r(in, out);
+}
+
+void FFTW::do_plan_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const {
+    plans_->get_plan_forward(size_in, in, out);
+}
+void FFTW::do_plan_forward_r2c_many(size_t howmany, size_t size_in, size_t /*size_out*/, size_t dist_in, size_t dist_out, double* in, std::complex<double>* out) const {
+    plans_->get_plan_forward_many(howmany, size_in, dist_in, dist_out, in, out);
+}
+void FFTW::do_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const {
+    plans_->get_plan_forward(size_in, in, out).forward_r2c(in, out);
+}
+void FFTW::do_forward_r2c_many(size_t howmany, size_t size_in, size_t /*size_out*/, size_t dist_in, size_t dist_out, double* in, std::complex<double>* out) const {
+    plans_->get_plan_forward_many(howmany, size_in, dist_in, dist_out, in, out).forward_r2c(in, out);
 }
 
 // --------------------------------------------------------------------------------------------------------------------
