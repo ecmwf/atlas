@@ -140,6 +140,17 @@ public:
         return value.empty() ? "auto" : value;
     }
 
+    // Winds on pole rows: "analytical" (the limit of U/cos(lat) at the pole) or "shifted" (U/cos(lat) at 89.9999999
+    // deg, as "local")
+    bool pole_winds_analytical() const {
+        const auto value = config_.getString("pole_winds", "analytical");
+        if (value != "analytical" && value != "shifted") {
+            ATLAS_THROW_EXCEPTION("TransMP: pole_winds \"" << value
+                                                           << "\" is not one of the supported: analytical, shifted");
+        }
+        return value == "analytical";
+    }
+
     // Polar latitudes skipped where the Legendre polynomials are negligible: "auto" (default), "off", or the threshold
     // (also as a string); returns < 0 for "auto" (see cut_negligible_latitudes), 0 for "off"
     double polar_cutoff() const {
@@ -607,6 +618,7 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
     fft_cachesize_(cache.fft().size()),
     fft_data_(new detail::FFT_Data),
     precision_(TransParameters{config}.precision()),
+    pole_winds_analytical_(TransParameters{config}.pole_winds_analytical()),
     fft_backend_(TransParameters{config}.fft()),
     warning_(TransParameters{config}.warning()) {
     ATLAS_TRACE("TransMP constructor");
@@ -1793,6 +1805,38 @@ void TransMP::invtrans_structured(const std::vector<SpectralField<IOValue>>& spe
             for (idx_t jlat = 0; jlat < nlats; jlat++) {
                 for (idx_t jlon = 0, nx = g.nx(jlat); jlon < nx; jlon++) {
                     *gp++ *= coslatinvs[jlat];
+                }
+            }
+        }
+
+        // Pole rows (unless pole_winds is "shifted"): the limit of U/cos(lat) (U vanishes there) instead of the division
+        // at latPole, which amplifies the rounding errors of U by 1/cos(latPole) ~ 6e8 (meaningless winds in fp32).
+        // Only m = 1 contributes to the limit: P_n^1(sin(lat)) / cos(lat) -> L_n = sqrt((2n + 1) n (n + 1)) / 2 at the
+        // north pole, (-1)^(n + 1) L_n at the south pole, so with the Fourier convention of the transform
+        // u = 2 (A_r cos(lon) - A_i sin(lon)), A = sum_n U_n^1 L_n: a sum of T terms, in the working precision. The
+        // values differ along the row as the local east/north directions turn with longitude.
+        size_t offset = 0;
+        for (idx_t jlat = 0; jlat < nlats && pole_winds_analytical_; offset += size_t(g.nx(jlat)), jlat++) {
+            const double y = g.y(jlat);
+            if (std::abs(y) != 90.) {
+                continue;
+            }
+            for (idx_t jfld = 0; jfld < nb_wind_fields; jfld++) {
+                const auto& field = spectra[jfld];
+                const int T       = field.truncation;
+                Value a_r         = 0;
+                Value a_i         = 0;
+                for (int n = 1; n <= T; n++) {
+                    const double sign = y < 0. && n % 2 == 0 ? -1. : 1.;
+                    const auto L      = static_cast<Value>(sign * std::sqrt((2. * n + 1.) * n * (n + 1.)) / 2.);
+                    const size_t k    = 2 * size_t(T + 1 + n - 1);  // (m = 1, n), real part
+                    a_r += static_cast<Value>(field[k]) * L;
+                    a_i += static_cast<Value>(field[k + 1]) * L;
+                }
+                IOValue* gp = gp_fields[jfld] + offset;
+                for (idx_t jlon = 0, nx = g.nx(jlat); jlon < nx; jlon++) {
+                    const double lon = g.x(jlon, jlat) * util::Constants::degreesToRadians();
+                    gp[jlon] = static_cast<IOValue>(2 * (a_r * Value(std::cos(lon)) - a_i * Value(std::sin(lon))));
                 }
             }
         }
