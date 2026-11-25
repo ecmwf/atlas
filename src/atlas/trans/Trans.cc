@@ -267,5 +267,17 @@ void Trans::dirtrans(const int nb_fields, const double wind_fields[], double vor
     get()->dirtrans(nb_fields, wind_fields, vorticity_spectra, divergence_spectra, options(config));
 }
 
+void Trans::dirtrans(const int nb_scalar_fields, const double* const gp_fields[], double* const scalar_spectra[],
+                     const eckit::Configuration& config) const {
+    get()->dirtrans(nb_scalar_fields, gp_fields, scalar_spectra, options(config));
+}
+
+void Trans::dirtrans(const int nb_scalar_fields, const int nb_vordiv_fields, const double* const gp_fields[],
+                     double* const scalar_spectra[], double* const vorticity_spectra[],
+                     double* const divergence_spectra[], const eckit::Configuration& config) const {
+    get()->dirtrans(nb_scalar_fields, nb_vordiv_fields, gp_fields, scalar_spectra, vorticity_spectra,
+                    divergence_spectra, options(config));
+}
+
 }  // namespace trans
 }  // namespace atlas

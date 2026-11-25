@@ -1572,6 +1572,15 @@ void TransLocal::invtrans(const int nb_scalar_fields, const double* const scalar
 
 // --------------------------------------------------------------------------------------------------------------------
 
+void TransLocal::dirtrans(const int nb_scalar_fields, const int nb_vordiv_fields, const double* const gp_fields[],
+                          double* const scalar_spectra[], double* const vorticity_spectra[],
+                          double* const divergence_spectra[], const eckit::Configuration& config) const {
+    dirtrans_interlaced(nb_scalar_fields, nb_vordiv_fields, gp_fields, scalar_spectra, vorticity_spectra,
+                        divergence_spectra, nb_spectral_coefficients(), size_t(grid_.size()), config);
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
 void TransLocal::invtrans(const int nb_vordiv_fields, const double vorticity_spectra[],
                           const double divergence_spectra[], double gp_fields[],
                           const eckit::Configuration& config) const {

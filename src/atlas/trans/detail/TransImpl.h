@@ -196,6 +196,23 @@ public:
     virtual void dirtrans(const int nb_fields, const double wind_fields[], double vorticity_spectra[],
                           double divergence_spectra[], const eckit::Configuration& = util::NoConfig()) const = 0;
 
+    /*!
+   * @brief Direct transform of scalar fields held separately: one pointer per field, to its grid-point values and to
+   * its spectral coefficients (the layouts of a single field). By default, the fields are interlaced, transformed
+   * together and split; a backend reading and writing them in place overrides it.
+   */
+    virtual void dirtrans(const int nb_scalar_fields, const double* const gp_fields[], double* const scalar_spectra[],
+                          const eckit::Configuration& = util::NoConfig()) const;
+
+    /*!
+   * @brief Direct transform of scalar and wind fields held separately (one pointer per field, as above), the inverse
+   * of invtrans of fields held separately: grid-point fields u of each vorticity/divergence pair, then v of each pair,
+   * then the scalars.
+   */
+    virtual void dirtrans(const int nb_scalar_fields, const int nb_vordiv_fields, const double* const gp_fields[],
+                          double* const scalar_spectra[], double* const vorticity_spectra[],
+                          double* const divergence_spectra[], const eckit::Configuration& = util::NoConfig()) const;
+
 
     // deprecated
     virtual size_t spectralCoefficients() const { return nb_spectral_coefficients(); }
@@ -208,6 +225,12 @@ protected:
                              const int nb_vordiv_fields, const double* const vorticity_spectra[],
                              const double* const divergence_spectra[], double* const gp_fields[], size_t nb_spectral,
                              size_t nb_gridpoints, const eckit::Configuration&) const;
+
+    /// As invtrans_interlaced, for the direct transforms of fields held separately
+    void dirtrans_interlaced(const int nb_scalar_fields, const int nb_vordiv_fields, const double* const gp_fields[],
+                             double* const scalar_spectra[], double* const vorticity_spectra[],
+                             double* const divergence_spectra[], size_t nb_spectral, size_t nb_gridpoints,
+                             const eckit::Configuration&) const;
 
 private:
     friend class TransInterface;
