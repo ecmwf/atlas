@@ -1687,7 +1687,11 @@ void TransMP::invtrans_fourier_regular(const int nlats, const int nlons, const i
 
 // --------------------------------------------------------------------------------------------------------------------
 
-// Reduced grids: one FFT per field and latitude
+// Reduced grids: one FFT per field and latitude, their inputs gathered for a block of consecutive latitudes and all
+// fields at a time: per m, the latitudes of a block are contiguous (per field), so the coefficients (m-slowest, as the
+// Legendre transform writes them) are read in runs of block x 16 bytes rather than 16 bytes 2 x nlats x nb_fields
+// apart (each its own cache line and page: on x86 that gather took over the FFTs for many fields); the block's FFT
+// inputs, rows per latitude and field, are written sequentially in m, and stay in cache for the FFTs that follow
 template <typename Value, typename GpValue>
 void TransMP::invtrans_fourier_reduced(const int nlats, const StructuredGrid& g, const int nb_fields,
                                        const Value scl_fourier[], GpValue* const gp_fields[]) const {
@@ -1695,22 +1699,62 @@ void TransMP::invtrans_fourier_reduced(const int nlats, const StructuredGrid& g,
         throw_NotImplemented("Using dgemm in Fourier transform for reduced grids is extremely slow.", Here());
     }
     ATLAS_TRACE("Inverse Fourier Transform (" + fft_->type() + ", ReducedGrid)");
-    for (int jfld = 0; jfld < nb_fields; jfld++) {
-        GpValue* gp = gp_fields[jfld];
-        for (int jlat = 0; jlat < nlats; jlat++) {
-            const int n = nlonsGlobal_[jlat];
-            fourier_coefficients(scl_fourier + posMethod(jfld, 0, jlat, 0, nb_fields, nlats),
-                                 posMethod(0, 0, 0, 1, nb_fields, nlats), n, truncation_, fft_data_->in);
-            fft_->inverse_c2r(n, fft_data_->in, fft_data_->out);
 
-            // global longitudes from jlonMin_, wrapping around
-            const double* out = fft_data_->out;
-            const int nx      = g.nx(jlat);
-            for (int jlon = 0, j = jlonMin_[jlat]; jlon < nx; jlon++, j++) {
-                *gp++ = static_cast<GpValue>(out[j < n ? j : j - n]);
+    std::vector<size_t> offset(size_t(nlats) + 1, 0);  // of each latitude in the grid-point fields
+    int num_complex_max = 0;
+    for (int jlat = 0; jlat < nlats; ++jlat) {
+        offset[jlat + 1] = offset[jlat] + size_t(g.nx(jlat));
+        num_complex_max  = std::max(num_complex_max, int(nlonsGlobal_[jlat]) / 2 + 1);
+    }
+
+    // rows of 64-byte multiples (all aligned as the arrays the FFTs were planned with); blocks of up to ~4 MiB
+    using Complex     = std::complex<double>;
+    const size_t row  = (size_t(num_complex_max) + 3) / 4 * 4;
+    const int block   = std::clamp(int((size_t(4) << 20) / (size_t(nb_fields) * row * sizeof(Complex))), 1, 16);
+    const size_t step = posMethod(0, 0, 0, 1, nb_fields, nlats);  // between consecutive m
+    Complex* in       = nullptr;
+    alloc_aligned(in, size_t(block) * size_t(nb_fields) * row);
+
+    for (int jlat0 = 0; jlat0 < nlats; jlat0 += block) {
+        const int nb = std::min(block, nlats - jlat0);
+        auto row_of  = [&](int l, int jfld) { return in + (size_t(l) * size_t(nb_fields) + size_t(jfld)) * row; };
+
+        // gather: per m, the block's latitudes (contiguous) of each field; coefficients beyond a latitude's FFT size
+        // (n / 2 + 1, near the poles) are not used, those up to it beyond the truncation are zero
+        int ncopy_max = 0;
+        for (int l = 0; l < nb; ++l) {
+            ncopy_max = std::max(ncopy_max, std::min(int(nlonsGlobal_[jlat0 + l]) / 2 + 1, truncation_ + 1));
+        }
+        for (int jm = 0; jm < ncopy_max; ++jm) {
+            for (int jfld = 0; jfld < nb_fields; ++jfld) {
+                const Value* f = scl_fourier + posMethod(jfld, 0, jlat0, 0, nb_fields, nlats) + step * size_t(jm);
+                for (int l = 0; l < nb; ++l) {
+                    row_of(l, jfld)[jm] = {static_cast<double>(f[2 * l]), static_cast<double>(f[2 * l + 1])};
+                }
+            }
+        }
+
+        for (int l = 0; l < nb; ++l) {
+            const int jlat        = jlat0 + l;
+            const int n           = nlonsGlobal_[jlat];
+            const int num_complex = n / 2 + 1;
+            const int ncopy       = std::min(num_complex, truncation_ + 1);
+            const int nx          = g.nx(jlat);
+            for (int jfld = 0; jfld < nb_fields; ++jfld) {
+                Complex* coeffs = row_of(l, jfld);
+                std::fill(coeffs + ncopy, coeffs + num_complex, Complex{0., 0.});
+                fft_->inverse_c2r(n, coeffs, fft_data_->out);
+
+                // global longitudes from jlonMin_, wrapping around
+                const double* out = fft_data_->out;
+                GpValue* gp       = gp_fields[jfld] + offset[jlat];
+                for (int jlon = 0, j = jlonMin_[jlat]; jlon < nx; jlon++, j++) {
+                    gp[jlon] = static_cast<GpValue>(out[j < n ? j : j - n]);
+                }
             }
         }
     }
+    free_aligned(in);
 }
 
 // --------------------------------------------------------------------------------------------------------------------
