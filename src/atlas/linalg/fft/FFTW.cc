@@ -30,6 +30,15 @@ namespace atlas::linalg {
 
 #define THROW_ATLAS_FFTW_NOT_SUPPORTED() throw_Exception("Atlas was not compiled with FFTW support", Here())
 
+#if ATLAS_HAVE_FFTW
+// FFTW's planner (creating and destroying plans) is not thread-safe, across all plans; never destroyed, as plans can
+// be destroyed with static objects at exit
+static std::mutex& fftw_planner_mutex() {
+    static auto* mutex = new std::mutex;
+    return *mutex;
+}
+#endif
+
 struct FFTW_Plan {
 #if ATLAS_HAVE_FFTW
     ~FFTW_Plan() {
@@ -37,6 +46,7 @@ struct FFTW_Plan {
     }
     void create_inverse_c2r(size_t size_out, std::complex<double>* in, double* out) {
         ATLAS_TRACE("FFTW::create_plan_inverse_c2r");
+        std::lock_guard lock(fftw_planner_mutex());
         plan = fftw_plan_dft_c2r_1d(size_out, reinterpret_cast<fftw_complex*>(in), out, fftw_plan_flags);
         constructed_ = true;
     }
@@ -50,6 +60,7 @@ struct FFTW_Plan {
         const int odist = dist_out;
         const int* inembed = nullptr;
         const int* onembed = nullptr;
+        std::lock_guard lock(fftw_planner_mutex());
         plan = fftw_plan_many_dft_c2r(rank, n, howmany, reinterpret_cast<fftw_complex*>(in),
             inembed, istride, idist, out, onembed, ostride, odist, fftw_plan_flags);
         constructed_ = true;
@@ -63,6 +74,7 @@ struct FFTW_Plan {
 
     void destroy() {
         if (constructed_) {
+            std::lock_guard lock(fftw_planner_mutex());
             fftw_destroy_plan(plan);
         }
         constructed_ = false;
