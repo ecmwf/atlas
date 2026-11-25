@@ -1039,6 +1039,7 @@ ecbuild_add_library( TARGET atlas
     $<${atlas_HAVE_ACC}:atlas_acc_support>
     ${CGAL_LIBRARIES}
     ${FFTW_LIBRARIES}
+    ${ATLAS_BLAS_LIBRARIES}
     ${PROJ_LIBRARIES}
     ${QHULL_LIBRARIES}
 
