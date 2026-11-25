@@ -29,7 +29,7 @@ class StructuredGrid;
 }  // namespace atlas
 
 namespace atlas::linalg {
-    class FFT;
+class FFT;
 }
 
 //-----------------------------------------------------------------------------
@@ -53,27 +53,16 @@ int fourier_truncation(const int truncation,  // truncation
 
 /// @class TransMP
 ///
-/// Local spherical harmonics transformations to any grid
-/// Optimisations are present for structured grids
-/// For global grids, please consider using TransIFS instead.
+/// Inverse spherical harmonics transforms to any grid, derived from TransLocal ("local"), optimised for structured
+/// grids (global, or regional as a crop of a global grid). Unstructured grids are transformed point by point, in fp64.
 ///
-/// @todo:
-///  - support multiple fields
-///  - support atlas::Field and atlas::FieldSet based on function spaces
+/// Configuration:
+/// - "matrix_multiply": eckit dense backend of the Legendre matrix multiplications (default: eckit's default)
+/// - "fft": "FFTW" (default) or "pocketfft"
+/// - "precompute": unstructured grids, polynomials of all points precomputed (default false)
+/// - "write_legendre", "export_legendre", "write_fft", "warning": as "local"
 ///
-/// @note: Direct transforms are not implemented and cannot be unless
-///        the grid is global. There are no plans to support this at the moment.
-///
-/// @note: The matrix_multiply (GEMM) implementation can be configured within the Configuration argument in the constructor
-///        using "matrix_multiply" key or if not given, it will use the atlas::linalg::dense::current_backend(),
-///        evaluated at invocation time. To reset the current_backend at any time:
-///             atlas::linalg::dense::current_backend( type );
-///        Possible values for type or "matrix_multiply" are e.g.
-///        - "eckit_linalg" which uses the configured default backend of eckit::linalg::LinearAlgebra
-///        - "generic" : "generic" backend for eckit::linalg::LinearAlgebra
-///        - "lapack"  : "lapack"  backend for eckit::linalg::LinearAlgebra
-///        - "openmp"  : "openmp"  backend for eckit::linalg::LinearAlgebra, or "generic" if "openmp" is not available.
-///        - "eigen"   : "eigen"   backend for eckit::linalg::LinearAlgebra
+/// Direct and adjoint transforms are not implemented.
 
 class TransMP : public trans::TransImpl {
 public:
@@ -81,7 +70,7 @@ public:
     TransMP(const Grid&, const Domain&, const long truncation, const eckit::Configuration& = util::NoConfig());
     TransMP(const Cache&, const Grid&, const long truncation, const eckit::Configuration& = util::NoConfig());
     TransMP(const Cache&, const Grid&, const Domain&, const long truncation,
-               const eckit::Configuration& = util::NoConfig());
+            const eckit::Configuration& = util::NoConfig());
 
     virtual ~TransMP() override;
 
@@ -136,6 +125,17 @@ public:
                           const double divergence_spectra[], double gp_fields[],
                           const eckit::Configuration& = util::NoConfig()) const override;
 
+    /// Inverse transform of scalar fields held separately (one pointer per field, see TransImpl): values read and
+    /// written in place, converted to and from the working precision on the way (no interlacing, no extra pass)
+    virtual void invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], double* const gp_fields[],
+                          const eckit::Configuration& = util::NoConfig()) const override;
+
+    /// Inverse transform of scalar and vorticity/divergence fields held separately (one pointer per field, see
+    /// TransImpl), read and written in place
+    virtual void invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], const int nb_vordiv_fields,
+                          const double* const vorticity_spectra[], const double* const divergence_spectra[],
+                          double* const gp_fields[], const eckit::Configuration& = util::NoConfig()) const override;
+
     virtual void invtrans_adj(const int nb_scalar_fields, const double gp_fields[], const int nb_vordiv_fields,
                               double vorticity_spectra[], double divergence_spectra[], double scalar_spectra[],
                               const eckit::Configuration& = util::NoConfig()) const override;
@@ -174,32 +174,75 @@ public:
                           double divergence_spectra[], const eckit::Configuration& = util::NoConfig()) const override;
 
 private:
+    // Fourier coefficients layout: zonal wavenumber slowest, so that the Legendre transform (per wavenumber) writes
+    // contiguously, while the FFT input copy (per latitude) reads strided; measured 3-10% faster overall than the
+    // opposite (as "local"), more so with several fields
     inline constexpr int posMethod(const int jfld, const int imag, const int jlat, const int jm, const int nb_fields,
-                  const int nlats) const {
-        return imag + 2 * (jm + (truncation_ + 1) * (jlat + nlats * jfld));
+                                   const int nlats) const {
+        return imag + 2 * (jlat + nlats * (jfld + nb_fields * jm));
     }
 
-    void invtrans_legendre(const int truncation, const int nlats, const int nb_fields, const int nb_vordiv_fields,
-                           const double scalar_spectra[], double scl_fourier[],
-                           const eckit::Configuration& config) const;
+    // Spectral coefficients of one field, stored up to truncation, at stride: interleaved fields (as the IFS-style
+    // API, fields fastest) point into one array with stride the number of fields, separate fields have stride 1
+    template <typename T>
+    struct SpectralField {
+        const T* data;
+        size_t stride;
+        int truncation;
+        T operator[](size_t i) const { return data[i * stride]; }
+    };
 
-    void invtrans_fourier_regular(const int nlats, const int nlons, const int nb_fields, double scl_fourier[],
-                                  double gp_fields[], const eckit::Configuration& config) const;
+    template <typename T>
+    static std::vector<SpectralField<T>> interleaved(const T spectra[], int nb_fields, int truncation);
 
-    void invtrans_fourier_reduced(const int nlats, const StructuredGrid& g, const int nb_fields, double scl_fourier[],
-                                  double gp_fields[], const eckit::Configuration& config) const;
+    template <typename T>
+    static std::vector<SpectralField<T>> separate(const T* const spectra[], int nb_fields, int truncation);
 
-    void invtrans_unstructured_precomp(const int truncation, const int nb_scalar_fields, const int nb_vordiv_fields,
-                                       const double scalar_spectra[], double gp_fields[],
-                                       const eckit::Configuration& = util::NoConfig()) const;
+    template <typename T>
+    std::vector<T*> contiguous(T gp_fields[], int nb_fields) const;
 
-    void invtrans_unstructured(const int truncation, const int nb_fields, const int nb_vordiv_fields,
-                               const double scalar_spectra[], double gp_fields[],
-                               const eckit::Configuration& config) const;
+    // Vorticity/divergence pairs and scalars, to u, v (of each pair) and scalars
+    template <typename IOValue>
+    void invtrans_fields(const std::vector<SpectralField<IOValue>>& scalars,
+                         const std::vector<SpectralField<IOValue>>& vorticity,
+                         const std::vector<SpectralField<IOValue>>& divergence, IOValue* const gp_fields[]) const;
 
-    void invtrans_uv(const int truncation, const int nb_scalar_fields, const int nb_vordiv_fields,
-                     const double scalar_spectra[], double gp_fields[],
-                     const eckit::Configuration& = util::NoConfig()) const;
+    // The first nb_wind_fields fields are U = u cos(lat), V = v cos(lat). Structured grids in the working precision
+    // Value, with spectral/grid-point data precision IOValue
+    template <typename IOValue>
+    void invtrans_structured_dispatch(const std::vector<SpectralField<IOValue>>& spectra, const int nb_wind_fields,
+                                      IOValue* const gp_fields[]) const;
+
+    template <typename Value, typename IOValue>
+    void invtrans_structured(const std::vector<SpectralField<IOValue>>& spectra, const int nb_wind_fields,
+                             IOValue* const gp_fields[]) const;
+
+    template <typename IOValue>
+    void invtrans_unstructured(const std::vector<SpectralField<IOValue>>& spectra, const int nb_wind_fields,
+                               IOValue* const gp_fields[]) const;
+
+    template <typename Value, typename SpValue>
+    void invtrans_legendre(const int nlats, const std::vector<SpectralField<SpValue>>& spectra,
+                           Value scl_fourier[]) const;
+
+    template <typename Value, typename GpValue>
+    void invtrans_fourier_regular(const int nlats, const int nlons, const int nb_fields, const Value scl_fourier[],
+                                  GpValue* const gp_fields[]) const;
+
+    template <typename Value, typename GpValue>
+    void invtrans_fourier_reduced(const int nlats, const StructuredGrid& g, const int nb_fields,
+                                  const Value scl_fourier[], GpValue* const gp_fields[]) const;
+
+    template <typename Value>
+    const Value* legendre_sym() const;
+
+    template <typename Value>
+    const Value* legendre_asym() const;
+
+    // Spectral U, V (up to truncation_ + 1) from vorticity and divergence of one pair (up to truncation_)
+    template <typename SpValue, typename UVValue>
+    void vordiv_to_UV(const SpectralField<SpValue>& vorticity, const SpectralField<SpValue>& divergence, UVValue U[],
+                      UVValue V[]) const;
 
     bool warning(const eckit::Configuration& = util::NoConfig()) const;
 
@@ -210,9 +253,7 @@ private:
     Grid grid_;
     Grid gridGlobal_;
     bool useFFT_;
-    bool dgemmMethod1_;
-    bool unstruct_precomp_;
-    bool no_symmetry_;
+    bool precompute_;  // unstructured grids
     int truncation_;
     idx_t nlatsNH_;
     idx_t nlatsSH_;
@@ -221,17 +262,16 @@ private:
     idx_t nlatsLegDomain_;
     std::vector<idx_t> jlonMin_;
     idx_t jlatMin_;
-    idx_t jlatMinLeg_;
     int nlonsMaxGlobal_;
     std::vector<idx_t> nlonsGlobal_;
     std::vector<idx_t> nlat0_;
     idx_t nlatsGlobal_;
-    bool precompute_;
-    double* legendre_;
-    double* legendre_sym_;
-    double* legendre_asym_;
-    double* fourier_;
-    double* fouriertp_;
+
+    std::vector<double> unstructured_legendre_;  // unstructured grids, if precomputed: polynomials of each point
+    double* legendre_sym_{nullptr};
+    double* legendre_asym_{nullptr};
+    bool own_legendre_{false};            // legendre_sym_/asym_ allocated here (not in a cache)
+    double* fourier_{nullptr};
     std::vector<size_t> legendre_sym_begin_;
     std::vector<size_t> legendre_asym_begin_;
 
@@ -245,9 +285,13 @@ private:
     std::unique_ptr<detail::FFT_Data> fft_data_;
     std::unique_ptr<linalg::FFT> fft_;
 
-    std::string linalg_backend_;
+    std::string linalg_backend_;  // eckit dense backend of the (fp64) matrix multiplications
     std::string fft_backend_;
     int warning_ = 0;
+
+    // vorticity/divergence to U/V coefficients (Temperton 1991, eq. 2.12-2.13), up to truncation_ + 1
+    std::vector<double> vordiv_epsilon_;
+    std::vector<double> vordiv_laplacian_inverse_;
 };
 
 //-----------------------------------------------------------------------------
