@@ -37,10 +37,6 @@ class FFT;
 namespace atlas {
 namespace trans::mp {
 
-namespace detail {
-struct FFT_Data;
-}
-
 class LegendreCacheCreatorMP;
 int fourier_truncation(const int truncation,  // truncation
                        const int nx,          // number of longitudes
@@ -272,7 +268,7 @@ private:
     friend class LegendreCacheCreatorMP;
 
 private:
-    mutable functionspace::Spectral spectral_;
+    functionspace::Spectral spectral_;  // serial, as "local" (created with the transform, for thread safety)
     Grid grid_;
     Grid gridGlobal_;
     bool useFFT_;
@@ -308,7 +304,6 @@ private:
     const void* fft_cache_{nullptr};
     size_t fft_cachesize_{0};
 
-    std::unique_ptr<detail::FFT_Data> fft_data_;
     std::unique_ptr<linalg::FFT> fft_;
 
     Precision precision_;  // before members initialised from it

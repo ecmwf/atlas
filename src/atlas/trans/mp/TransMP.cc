@@ -586,16 +586,6 @@ int fourier_truncation(const int truncation,   // truncation
     return trc;
 }
 
-namespace detail {
-
-struct FFT_Data {
-    std::complex<double>* in{nullptr};
-    double* out{nullptr};
-};
-
-}  // namespace detail
-
-
 // --------------------------------------------------------------------------------------------------------------------
 // Class TransMP
 // --------------------------------------------------------------------------------------------------------------------
@@ -608,6 +598,7 @@ bool TransMP::warning(const eckit::Configuration& config) const {
 
 TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, const long truncation,
                  const eckit::Configuration& config):
+    spectral_(static_cast<int>(truncation), util::Config("backend", "local")),
     grid_(grid, domain),
     precompute_(config.getBool("precompute", false)),
     truncation_(static_cast<int>(truncation)),
@@ -616,7 +607,6 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
     legendre_cachesize_(cache.legendre().size()),
     fft_cache_(cache.fft().data()),
     fft_cachesize_(cache.fft().size()),
-    fft_data_(new detail::FFT_Data),
     precision_(TransParameters{config}.precision()),
     pole_winds_analytical_(TransParameters{config}.pole_winds_analytical()),
     fft_backend_(TransParameters{config}.fft()),
@@ -971,10 +961,11 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
         // precomputations for Fourier transformations:
         if (useFFT_) {
             ATLAS_TRACE("Fourier precomputations (" + fft_->type() + ")");
+            // plans are for any arrays aligned as these (pooled, as those of each transform, which then reuse them)
             int num_complex = (nlonsMaxGlobal_ / 2) + 1;
             int howmany     = RegularGrid(gridGlobal_) ? nlats : 1;
-            alloc_aligned(fft_data_->in, howmany * num_complex);
-            alloc_aligned(fft_data_->out, howmany * nlonsMaxGlobal_);
+            PooledBuffer<std::complex<double>> in(size_t(howmany) * size_t(num_complex));
+            PooledBuffer<double> out(size_t(howmany) * size_t(nlonsMaxGlobal_));
 
 #if ATLAS_HAVE_FFTW
             if (fft_cache_) {
@@ -984,12 +975,12 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
 #endif
 
             if (RegularGrid(gridGlobal_)) {
-                fft_->plan_inverse_c2r_many(nlats, nlonsMaxGlobal_, fft_data_->in, fft_data_->out);
+                fft_->plan_inverse_c2r_many(nlats, nlonsMaxGlobal_, in.data(), out.data());
             }
             else {
                 for (int j = 0; j < nlatsLegDomain_; j++) {
                     int nlonsGlobalj = gs_global.nx(jlatMinLeg + j);
-                    fft_->plan_inverse_c2r(nlonsGlobalj, fft_data_->in, fft_data_->out);
+                    fft_->plan_inverse_c2r(nlonsGlobalj, in.data(), out.data());
                 }
             }
 
@@ -1080,11 +1071,7 @@ TransMP::~TransMP() {
             free_aligned(legendre_sym_fp32_, "symmetric (fp32)");
             free_aligned(legendre_asym_fp32_, "asymmetric (fp32)");
         }
-        if (useFFT_) {
-            free_aligned(fft_data_->in);
-            free_aligned(fft_data_->out);
-        }
-        else {
+        if (not useFFT_) {
             free_aligned(fourier_, "Fourier coeffs.");
         }
     }
@@ -1095,9 +1082,6 @@ TransMP::~TransMP() {
 // --------------------------------------------------------------------------------------------------------------------
 
 const functionspace::Spectral& TransMP::spectral() const {
-    if (not spectral_) {
-        spectral_ = functionspace::Spectral(truncation());
-    }
     return spectral_;
 }
 
@@ -1648,21 +1632,24 @@ void TransMP::invtrans_fourier_regular(const int nlats, const int nlons, const i
                                        GpValue* const gp_fields[]) const {
     if (useFFT_) {
         ATLAS_TRACE("Inverse Fourier Transform (" + fft_->type() + ", RegularGrid)");
+        // scratch per call (pooled), so concurrent transforms do not share it
         const int num_complex = (nlonsMaxGlobal_ / 2) + 1;
+        PooledBuffer<std::complex<double>> in(size_t(nlats) * size_t(num_complex));
+        PooledBuffer<double> out(size_t(nlats) * size_t(nlonsMaxGlobal_));
         for (int jfld = 0; jfld < nb_fields; jfld++) {
             for (int jlat = 0; jlat < nlats; jlat++) {
                 fourier_coefficients(scl_fourier + posMethod(jfld, 0, jlat, 0, nb_fields, nlats),
                                      posMethod(0, 0, 0, 1, nb_fields, nlats), nlonsMaxGlobal_, truncation_,
-                                     fft_data_->in + jlat * num_complex);
+                                     in.data() + size_t(jlat) * size_t(num_complex));
             }
-            fft_->inverse_c2r_many(nlats, nlonsMaxGlobal_, fft_data_->in, fft_data_->out);
+            fft_->inverse_c2r_many(nlats, nlonsMaxGlobal_, in.data(), out.data());
 
             // global longitudes from jlonMin_, wrapping around
             GpValue* gp = gp_fields[jfld];
             for (int jlat = 0; jlat < nlats; jlat++) {
-                const double* out = fft_data_->out + size_t(nlonsMaxGlobal_) * size_t(jlat);
+                const double* row = out.data() + size_t(nlonsMaxGlobal_) * size_t(jlat);
                 for (int jlon = 0, j = jlonMin_[0]; jlon < nlons; jlon++, j++) {
-                    *gp++ = static_cast<GpValue>(out[j < nlonsMaxGlobal_ ? j : j - nlonsMaxGlobal_]);
+                    *gp++ = static_cast<GpValue>(row[j < nlonsMaxGlobal_ ? j : j - nlonsMaxGlobal_]);
                 }
             }
         }
@@ -1724,12 +1711,12 @@ void TransMP::invtrans_fourier_reduced(const int nlats, const StructuredGrid& g,
     const size_t row  = (size_t(num_complex_max) + 3) / 4 * 4;
     const int block   = std::clamp(int((size_t(4) << 20) / (size_t(nb_fields) * row * sizeof(Complex))), 1, 16);
     const size_t step = posMethod(0, 0, 0, 1, nb_fields, nlats);  // between consecutive m
-    Complex* in       = nullptr;
-    alloc_aligned(in, size_t(block) * size_t(nb_fields) * row);
+    PooledBuffer<Complex> in(size_t(block) * size_t(nb_fields) * row);  // scratch per call (pooled)
+    PooledBuffer<double> out(nlonsMaxGlobal_);
 
     for (int jlat0 = 0; jlat0 < nlats; jlat0 += block) {
         const int nb = std::min(block, nlats - jlat0);
-        auto row_of  = [&](int l, int jfld) { return in + (size_t(l) * size_t(nb_fields) + size_t(jfld)) * row; };
+        auto row_of  = [&](int l, int jfld) { return in.data() + (size_t(l) * size_t(nb_fields) + size_t(jfld)) * row; };
 
         // gather: per m, the block's latitudes (contiguous) of each field; coefficients beyond a latitude's FFT size
         // (n / 2 + 1, near the poles) are not used, those up to it beyond the truncation are zero
@@ -1755,18 +1742,16 @@ void TransMP::invtrans_fourier_reduced(const int nlats, const StructuredGrid& g,
             for (int jfld = 0; jfld < nb_fields; ++jfld) {
                 Complex* coeffs = row_of(l, jfld);
                 std::fill(coeffs + ncopy, coeffs + num_complex, Complex{0., 0.});
-                fft_->inverse_c2r(n, coeffs, fft_data_->out);
+                fft_->inverse_c2r(n, coeffs, out.data());
 
                 // global longitudes from jlonMin_, wrapping around
-                const double* out = fft_data_->out;
-                GpValue* gp       = gp_fields[jfld] + offset[jlat];
+                GpValue* gp = gp_fields[jfld] + offset[jlat];
                 for (int jlon = 0, j = jlonMin_[jlat]; jlon < nx; jlon++, j++) {
                     gp[jlon] = static_cast<GpValue>(out[j < n ? j : j - n]);
                 }
             }
         }
     }
-    free_aligned(in);
 }
 
 // --------------------------------------------------------------------------------------------------------------------
