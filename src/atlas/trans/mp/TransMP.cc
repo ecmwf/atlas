@@ -14,6 +14,7 @@
 #include <cmath>
 #include <complex>
 #include <cstdlib>
+#include <cstring>
 #include <type_traits>
 
 #include "eckit/io/DataHandle.h"
@@ -54,6 +55,9 @@ static constexpr double latPole = 89.9999999;
 
 #if ATLAS_HAVE_BLAS
 extern "C" {
+void dgemm_(const char* transa, const char* transb, const int* m, const int* n, const int* k, const double* alpha,
+            const double* A, const int* lda, const double* B, const int* ldb, const double* beta, double* C,
+            const int* ldc);
 void sgemm_(const char* transa, const char* transb, const int* m, const int* n, const int* k, const float* alpha,
             const float* A, const int* lda, const float* B, const int* ldb, const float* beta, float* C,
             const int* ldc);
@@ -129,8 +133,11 @@ public:
         return value;
     }
 
-    // eckit dense backend of the (fp64) matrix multiplications, empty for its default
-    std::string matrix_multiply() const { return config_.getString("matrix_multiply", ""); }
+    // "auto" (default), "builtin-kernel", "blas", or an eckit dense backend
+    std::string matrix_multiply() const {
+        const auto value = config_.getString("matrix_multiply", "auto");
+        return value.empty() ? "auto" : value;
+    }
 
     TransMP::Precision precision() const {
         const auto value = config_.getString("precision", "fp64");
@@ -244,7 +251,7 @@ size_t add_padding(size_t n) {
     return size_t(std::ceil(n / 8.)) * 8;
 }
 
-// C = A B, column-major A (m x k), B (k x n) and C (m x n): GEMM of an eckit dense backend (fp64), or of BLAS (fp32)
+// C = A B, column-major A (m x k), B (k x n) and C (m x n): GEMM of an eckit dense backend (fp64), or of BLAS
 void matrix_multiply(const double* A, const double* B, double* C, int m, size_t k, int n,
                      const linalg::dense::Backend& backend) {
     linalg::Matrix a(const_cast<double*>(A), m, k);
@@ -254,6 +261,15 @@ void matrix_multiply(const double* A, const double* B, double* C, int m, size_t 
 }
 
 #if ATLAS_HAVE_BLAS
+void blas_gemm(const double* A, const double* B, double* C, int m, size_t k, int n) {
+    const char trans   = 'N';
+    const double alpha = 1;
+    const double beta  = 0;
+    const int ik       = int(k);
+    const int ldb      = std::max(ik, 1);
+    dgemm_(&trans, &trans, &m, &n, &ik, &alpha, A, &m, B, &ldb, &beta, C, &m);
+}
+
 void blas_gemm(const float* A, const float* B, float* C, int m, size_t k, int n) {
     const char trans  = 'N';
     const float alpha = 1;
@@ -263,6 +279,226 @@ void blas_gemm(const float* A, const float* B, float* C, int m, size_t k, int n)
     sgemm_(&trans, &trans, &m, &n, &ik, &alpha, A, &m, B, &ldb, &beta, C, &m);
 }
 #endif
+
+// (legendre_kernel for any number of rows, and without vector extensions)
+// - A is transposed (to At, m x k scratch) so that both operands of each dot product are contiguous
+// - two columns of B are streamed per pass over At, for more independent memory streams
+// - dot products accumulate in independent lanes (64 bytes of partial sums), which compilers vectorise without
+//   reassociating floating-point sums (so results do not depend on compiler flags)
+template <typename Value>
+void legendre_kernel_generic(const Value* A, const Value* B, Value* C, int m, size_t k, int n, Value* At) {
+    for (int r = 0; r < m; ++r) {
+        for (size_t l = 0; l < k; ++l) {
+            At[l + k * size_t(r)] = A[size_t(r) + size_t(m) * l];
+        }
+    }
+
+    static constexpr size_t lanes = 64 / sizeof(Value);
+    auto dot2                     = [k](const Value* a, const Value* b0, const Value* b1, Value& c0, Value& c1) {
+        Value s0[lanes] = {};
+        Value s1[lanes] = {};
+        size_t l        = 0;
+        for (; l + lanes <= k; l += lanes) {
+            for (size_t v = 0; v < lanes; ++v) {
+                s0[v] += a[l + v] * b0[l + v];
+                s1[v] += a[l + v] * b1[l + v];
+            }
+        }
+        Value t0 = 0;
+        Value t1 = 0;
+        for (size_t v = 0; v < lanes; ++v) {
+            t0 += s0[v];
+            t1 += s1[v];
+        }
+        for (; l < k; ++l) {
+            t0 += a[l] * b0[l];
+            t1 += a[l] * b1[l];
+        }
+        c0 = t0;
+        c1 = t1;
+    };
+
+    for (int j = 0; j < n; j += 2) {
+        const Value* b0 = B + k * size_t(j);
+        const bool pair = j + 1 < n;
+        for (int r = 0; r < m; ++r) {
+            Value c1;
+            dot2(At + k * size_t(r), b0, pair ? b0 + k : b0, C[size_t(r) + size_t(m) * size_t(j)],
+                 pair ? C[size_t(r) + size_t(m) * size_t(j + 1)] : c1);
+        }
+    }
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+// 32-byte vectors (GCC/Clang vector extensions: two SSE2 registers on baseline x86-64, AVX2 in the instantiation
+// compiled for it, two NEON registers on arm64), explicit rather than auto-vectorised: gcc -O2 leaves the loops above
+// largely scalar (half the bandwidth on x86), -O3 vectorises them across the wrong loop (a quarter)
+template <typename Value>
+struct VectorOf;  // (gcc ignores vector_size on a dependent type: one specialisation per type)
+template <>
+struct VectorOf<double> {
+    typedef double type __attribute__((vector_size(32)));
+};
+template <>
+struct VectorOf<float> {
+    typedef float type __attribute__((vector_size(32)));
+};
+
+#if defined(__clang__)
+#define ATLAS_TRANS_MP_UNROLL _Pragma("unroll")
+#else
+#define ATLAS_TRANS_MP_UNROLL _Pragma("GCC unroll 16")
+#endif
+
+// R rows (all of A) by NC columns of B per pass over k: each polynomial is loaded once for all rows, into R x NC
+// vector accumulators; the next NC columns are prefetched, as columns are short streams (k values) the hardware
+// prefetchers barely pick up. Always inlined: compiled for the instruction set of its caller (see below)
+template <int R, int NC, typename Value>
+inline __attribute__((always_inline)) void legendre_kernel_rows(const Value* A, const Value* B, Value* C,
+                                                                          size_t k, int n, Value* At) {
+    using V         = typename VectorOf<Value>::type;
+    constexpr int W = int(sizeof(V) / sizeof(Value));
+    auto load        = [](const Value* p) {
+        V v;
+        std::memcpy(&v, p, sizeof(V));
+        return v;
+    };
+    for (int r = 0; r < R; ++r) {
+        for (size_t l = 0; l < k; ++l) {
+            At[l + k * size_t(r)] = A[size_t(r) + size_t(R) * l];
+        }
+    }
+    int j = 0;
+    for (; j + NC <= n; j += NC) {
+        const Value* b = B + k * size_t(j);
+        V acc[R][NC];
+        ATLAS_TRANS_MP_UNROLL
+        for (int r = 0; r < R; ++r) {
+            ATLAS_TRANS_MP_UNROLL
+            for (int c = 0; c < NC; ++c) {
+                acc[r][c] = V{};
+            }
+        }
+        size_t l = 0;
+        for (; l + W <= k; l += W) {
+            V a[R];
+            ATLAS_TRANS_MP_UNROLL
+            for (int r = 0; r < R; ++r) {
+                a[r] = load(At + k * size_t(r) + l);
+            }
+            ATLAS_TRANS_MP_UNROLL
+            for (int c = 0; c < NC; ++c) {
+                const Value* bc = b + k * size_t(c) + l;
+                __builtin_prefetch(bc + k * size_t(NC));
+                const V bv = load(bc);
+                ATLAS_TRANS_MP_UNROLL
+                for (int r = 0; r < R; ++r) {
+                    acc[r][c] += a[r] * bv;
+                }
+            }
+        }
+        for (int c = 0; c < NC; ++c) {
+            for (int r = 0; r < R; ++r) {
+                Value t = 0;
+                for (int w = 0; w < W; ++w) {
+                    t += acc[r][c][w];
+                }
+                for (size_t ll = l; ll < k; ++ll) {
+                    t += At[k * size_t(r) + ll] * b[k * size_t(c) + ll];
+                }
+                C[size_t(r) + size_t(R) * size_t(j + c)] = t;
+            }
+        }
+    }
+    for (; j < n; ++j) {
+        const Value* b = B + k * size_t(j);
+        for (int r = 0; r < R; ++r) {
+            Value t = 0;
+            for (size_t l = 0; l < k; ++l) {
+                t += At[k * size_t(r) + l] * b[l];
+            }
+            C[size_t(r) + size_t(R) * size_t(j)] = t;
+        }
+    }
+}
+#undef ATLAS_TRANS_MP_UNROLL
+
+// the default instantiation: baseline instruction set (x86-64: SSE2, 16 registers: 4 columns), or arm64 (NEON)
+template <int R, typename Value>
+void legendre_kernel_default(const Value* A, const Value* B, Value* C, size_t k, int n, Value* At) {
+#if defined(__x86_64__)
+    legendre_kernel_rows<R, 4>(A, B, C, k, n, At);
+#else
+    legendre_kernel_rows<R, 8>(A, B, C, k, n, At);
+#endif
+}
+
+#if defined(__x86_64__)
+// compiled for AVX2/FMA whatever the build's flags (the x86-64 baseline is SSE2), used where the CPU has them: on AMD
+// Rome (one core, T1279) 94% of the read bandwidth in fp64 for one field, 2.4x the generic kernel (SSE2: 1.5x); for
+// up to 8 rows (4 fields) faster than BLAS GEMM (OpenBLAS: 4 rows 1.9x, 8 rows 1.4x; 16 rows slower). Fewer columns
+// per pass for more rows, the R x NC accumulators within the 16 vector registers
+template <int R, typename Value>
+__attribute__((target("avx2,fma"))) void legendre_kernel_avx2(const Value* A, const Value* B, Value* C,
+                                                                        size_t k, int n, Value* At) {
+    legendre_kernel_rows<R, (R <= 2 ? 8 : R <= 4 ? 2 : 1)>(A, B, C, k, n, At);
+}
+
+bool cpu_has_avx2_fma() {
+    static const bool has = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+    return has;
+}
+#endif
+#endif
+
+// the most rows (2 per field) for which the kernel is faster than GEMM
+int legendre_kernel_rows_max() {
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
+    if (cpu_has_avx2_fma()) {
+        return 8;
+    }
+#endif
+    return 2;
+}
+
+// C = A B for the Legendre transform, with column-major A (m x k), B (k x n) and C (m x n), where A has few rows
+// (real and imaginary parts per field) and B, the Legendre polynomials, is large: the product is memory-bound on
+// streaming B, a shape general-purpose GEMMs are not tuned for. Few rows have an explicitly vectorised kernel (up to
+// 8 with AVX2/FMA, otherwise a single field: one or two rows), other numbers of rows the generic one
+template <typename Value>
+void legendre_kernel(const Value* A, const Value* B, Value* C, int m, size_t k, int n, Value* At) {
+#if defined(__GNUC__) || defined(__clang__)
+#if defined(__x86_64__)
+    if (cpu_has_avx2_fma()) {
+        switch (m) {
+            case 1:
+                return legendre_kernel_avx2<1>(A, B, C, k, n, At);
+            case 2:
+                return legendre_kernel_avx2<2>(A, B, C, k, n, At);
+            case 3:
+                return legendre_kernel_avx2<3>(A, B, C, k, n, At);
+            case 4:
+                return legendre_kernel_avx2<4>(A, B, C, k, n, At);
+            case 5:
+                return legendre_kernel_avx2<5>(A, B, C, k, n, At);
+            case 6:
+                return legendre_kernel_avx2<6>(A, B, C, k, n, At);
+            case 7:
+                return legendre_kernel_avx2<7>(A, B, C, k, n, At);
+            case 8:
+                return legendre_kernel_avx2<8>(A, B, C, k, n, At);
+        }
+    }
+#endif
+    if (m == 2) {
+        return legendre_kernel_default<2>(A, B, C, k, n, At);
+    }
+    if (m == 1) {
+        return legendre_kernel_default<1>(A, B, C, k, n, At);
+    }
+#endif
+    legendre_kernel_generic(A, B, C, m, k, n, At);
+}
 
 // Fourier coefficients of one latitude (real/imaginary pairs, for m = 0..truncation, stride_m apart), as input to a
 // complex-to-real FFT of n points: wavenumbers above the truncation (up to the Nyquist wavenumber) are zero
@@ -364,10 +600,23 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
         }
     }
 
-    linalg_backend_ = TransParameters{config}.matrix_multiply();
-    if (precision_ == Precision::fp32 && (not ATLAS_HAVE_BLAS || not linalg_backend_.empty())) {
-        ATLAS_THROW_EXCEPTION("TransMP: precision fp32 requires atlas with BLAS (its matrix multiplications, not those "
-                              "of an eckit dense backend)");
+    {
+        const auto mm    = TransParameters{config}.matrix_multiply();
+        matrix_multiply_ = mm == "auto"             ? MatrixMultiply::automatic
+                           : mm == "builtin-kernel" ? MatrixMultiply::builtin_kernel
+                           : mm == "blas"           ? MatrixMultiply::blas
+                                                    : MatrixMultiply::dense;
+        if (matrix_multiply_ == MatrixMultiply::dense) {
+            linalg_backend_ = mm;
+            if (precision_ == Precision::fp32) {
+                ATLAS_THROW_EXCEPTION("TransMP: matrix_multiply \""
+                                      << mm << "\" (an eckit dense backend) is fp64 only, precision fp32 supports: "
+                                      << "auto, kernel, blas");
+            }
+        }
+        if (matrix_multiply_ == MatrixMultiply::blas && not ATLAS_HAVE_BLAS) {
+            ATLAS_THROW_EXCEPTION("TransMP: matrix_multiply \"blas\" requires atlas with BLAS");
+        }
     }
 
     if (mpi::size() > 1) {
@@ -1182,8 +1431,15 @@ void TransMP::invtrans_legendre(const int nlats, const std::vector<SpectralField
                                 Value scl_fourier[]) const {
     const int nb_fields = int(spectra.size());
 
-    // GEMM: the eckit dense backend (fp64), BLAS (fp32)
-    const std::string gemm = std::is_same_v<Value, double> ? "eckit " + linalg_backend_ : "blas";
+    // the kernel for products of few rows (memory-bound), GEMM for more (compute-bound): BLAS, or the eckit dense
+    // backend (fp64); fp32 without BLAS has the kernel only
+    const bool kernel = matrix_multiply_ == MatrixMultiply::builtin_kernel ||
+                        (matrix_multiply_ == MatrixMultiply::automatic &&
+                         (2 * nb_fields <= legendre_kernel_rows_max() ||
+                          (std::is_same_v<Value, float> && not ATLAS_HAVE_BLAS)));
+    const bool dense  = not kernel && (matrix_multiply_ == MatrixMultiply::dense || not ATLAS_HAVE_BLAS);
+    ATLAS_ASSERT(kernel || dense || ATLAS_HAVE_BLAS);
+    const std::string gemm = kernel ? "builtin-kernel" : dense ? "eckit " + linalg_backend_ : "blas";
     Log::debug() << "TransMP::invtrans_legendre: Legendre products with \"" << gemm << "\" using "
                  << nlatsLegReduced_ - nlat0_[0] << " latitudes out of " << nlatsGlobal_ / 2 << std::endl;
     ATLAS_TRACE("Inverse Legendre Transform (matrix_multiply=" + gemm + ")");
@@ -1255,17 +1511,23 @@ void TransMP::invtrans_legendre(const int nlats, const std::vector<SpectralField
     PooledBuffer<Value> spectra_asym(nrows_max * nasym_m(0));
     PooledBuffer<Value> fourier_sym(nrows_max * size_t(nlats_max));
     PooledBuffer<Value> fourier_asym(nrows_max * size_t(nlats_max));
+    PooledBuffer<Value> spectra_transposed(kernel ? nrows_max * nsym_m(0) : 0);
     const linalg::dense::Backend backend{linalg_backend_};
 
     auto legendre_gemm = [&](const Value* A, const Value* B, Value* C, int m, size_t k, int n) {
+        if (kernel) {
+            legendre_kernel(A, B, C, m, k, n, spectra_transposed.data());
+            return;
+        }
         if constexpr (std::is_same_v<Value, double>) {
-            matrix_multiply(A, B, C, m, k, n, backend);
+            if (dense) {
+                matrix_multiply(A, B, C, m, k, n, backend);
+                return;
+            }
         }
-        else {
 #if ATLAS_HAVE_BLAS
-            blas_gemm(A, B, C, m, k, n);
+        blas_gemm(A, B, C, m, k, n);
 #endif
-        }
     };
 
     for (int jm = 0; jm <= truncation_; jm++) {

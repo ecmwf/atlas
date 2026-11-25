@@ -61,8 +61,11 @@ int fourier_truncation(const int truncation,  // truncation
 ///   their caches), Legendre products, Fourier coefficients and FFTs. Polynomials are computed in fp64, then rounded;
 ///   vorticity/divergence to U/V is spectral, in fp64; input and output arrays are fp64
 ///   (converted on the fly); unstructured grids are always transformed in fp64
-/// - "matrix_multiply": eckit dense backend of the (fp64) Legendre matrix multiplications (default: eckit's default);
-///   fp32 uses BLAS
+/// - "matrix_multiply": the Legendre matrix multiplications
+///   - "auto" (default): the built-in kernel for few fields (up to 4 with AVX2/FMA, otherwise 1), BLAS GEMM beyond
+///   - "builtin-kernel": the built-in kernel (memory-bound products of few rows: faster than GEMM)
+///   - "blas": BLAS GEMM (dgemm/sgemm), requires atlas with BLAS
+///   - an eckit dense backend ("lapack", "eigen", "mkl", "generic", ...): its GEMM, fp64 only
 /// - "fft": "FFTW" (default) or "pocketfft"
 /// - "precompute": unstructured grids, polynomials of all points precomputed (default false)
 /// - "write_legendre", "export_legendre", "write_fft", "warning": as "local"
@@ -302,7 +305,14 @@ private:
     std::unique_ptr<linalg::FFT> fft_;
 
     Precision precision_;  // before members initialised from it
-    std::string linalg_backend_;  // eckit dense backend of the (fp64) matrix multiplications
+    enum class MatrixMultiply
+    {
+        automatic,       // built-in kernel for few rows, BLAS GEMM otherwise
+        builtin_kernel,  // built-in kernel
+        blas,            // BLAS GEMM
+        dense            // GEMM of the eckit dense backend linalg_backend_ (fp64)
+    } matrix_multiply_;
+    std::string linalg_backend_;  // eckit dense backend, also of the (fp64) DFT where there is no FFT
     std::string fft_backend_;
     int warning_ = 0;
 
