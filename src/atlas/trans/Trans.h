@@ -200,6 +200,20 @@ public:
    */
     void dirtrans(const int nb_fields, const double wind_fields[], double vorticity_spectra[],
                   double divergence_spectra[], const eckit::Configuration& = util::NoConfig()) const;
+
+    /*!
+   * @brief Direct transform of scalar fields held separately: one pointer per field (see TransImpl)
+   */
+    void dirtrans(const int nb_scalar_fields, const double* const gp_fields[], double* const scalar_spectra[],
+                  const eckit::Configuration& = util::NoConfig()) const;
+
+    /*!
+   * @brief Direct transform of scalar and wind fields held separately: one pointer per field; u of each
+   * vorticity/divergence pair, then v of each pair, then the scalars (see TransImpl)
+   */
+    void dirtrans(const int nb_scalar_fields, const int nb_vordiv_fields, const double* const gp_fields[],
+                  double* const scalar_spectra[], double* const vorticity_spectra[],
+                  double* const divergence_spectra[], const eckit::Configuration& = util::NoConfig()) const;
 };
 
 //----------------------------------------------------------------------------------------------------------------------

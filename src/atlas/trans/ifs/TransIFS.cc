@@ -533,6 +533,20 @@ void TransIFS::invtrans(const int nb_scalar_fields, const double* const scalar_s
 
 ///////////////////////////////////////////////////////////////////////////////
 
+void TransIFS::dirtrans(const int nb_scalar_fields, const int nb_vordiv_fields, const double* const gp_fields[],
+                        double* const scalar_spectra[], double* const vorticity_spectra[],
+                        double* const divergence_spectra[], const eckit::Configuration& config) const {
+    // as invtrans of fields held separately
+    TransParameters params(*this, config);
+    ATLAS_ASSERT_MSG(params.global() || params.ngpblks() == 1,
+                     "TransIFS::dirtrans: fields held separately need ngpblks 1");
+    const int nb_gp = params.global() ? (myproc(0) == 0 ? ngptotg() : 0) : ngptot();
+    dirtrans_interlaced(nb_scalar_fields, nb_vordiv_fields, gp_fields, scalar_spectra, vorticity_spectra,
+                        divergence_spectra, size_t(nspec2()), size_t(nb_gp), config);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 
 void TransIFS::invtrans_adj(const int nb_scalar_fields, const double gp_fields[], double scalar_spectra[],
                             const eckit::Configuration& config) const {
