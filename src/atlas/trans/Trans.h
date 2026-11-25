@@ -142,6 +142,20 @@ public:
     void invtrans(const int nb_vordiv_fields, const double vorticity_spectra[], const double divergence_spectra[],
                   double gp_fields[], const eckit::Configuration& = util::NoConfig()) const;
 
+    /*!
+   * @brief Inverse transform of scalar fields held separately: one pointer per field (see TransImpl)
+   */
+    void invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], double* const gp_fields[],
+                  const eckit::Configuration& = util::NoConfig()) const;
+
+    /*!
+   * @brief Inverse transform of scalar and vorticity/divergence fields held separately: one pointer per field; u of
+   * each vorticity/divergence pair, then v of each pair, then the scalars (see TransImpl)
+   */
+    void invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], const int nb_vordiv_fields,
+                  const double* const vorticity_spectra[], const double* const divergence_spectra[],
+                  double* const gp_fields[], const eckit::Configuration& = util::NoConfig()) const;
+
 
     /*!
    * @brief invtrans_adj
