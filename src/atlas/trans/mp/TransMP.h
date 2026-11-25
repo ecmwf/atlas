@@ -68,6 +68,8 @@ int fourier_truncation(const int truncation,  // truncation
 ///   - an eckit dense backend ("lapack", "eigen", "mkl", "generic", ...): its GEMM, fp64 only
 /// - "polar_cutoff": polar latitudes skipped, per zonal wavenumber, where its Legendre polynomials are all below a
 ///   threshold: "auto" (default, see cut_negligible_latitudes), "off", or the threshold (a number >= 0, 0 as "off")
+/// - "pole_winds": winds on pole rows, "analytical" (default, the limit at the pole) or "shifted" (the division at
+///   89.9999999 deg, as "local")
 /// - "fft": "FFTW" (default) or "pocketfft"
 /// - "precompute": unstructured grids, polynomials of all points precomputed (default false)
 /// - "write_legendre", "export_legendre", "write_fft", "warning": as "local"
@@ -310,6 +312,7 @@ private:
     std::unique_ptr<linalg::FFT> fft_;
 
     Precision precision_;  // before members initialised from it
+    bool pole_winds_analytical_;
     enum class MatrixMultiply
     {
         automatic,       // built-in kernel for few rows, BLAS GEMM otherwise
