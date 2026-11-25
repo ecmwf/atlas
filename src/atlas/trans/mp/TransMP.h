@@ -66,6 +66,8 @@ int fourier_truncation(const int truncation,  // truncation
 ///   - "builtin-kernel": the built-in kernel (memory-bound products of few rows: faster than GEMM)
 ///   - "blas": BLAS GEMM (dgemm/sgemm), requires atlas with BLAS
 ///   - an eckit dense backend ("lapack", "eigen", "mkl", "generic", ...): its GEMM, fp64 only
+/// - "polar_cutoff": polar latitudes skipped, per zonal wavenumber, where its Legendre polynomials are all below a
+///   threshold: "auto" (default, see cut_negligible_latitudes), "off", or the threshold (a number >= 0, 0 as "off")
 /// - "fft": "FFTW" (default) or "pocketfft"
 /// - "precompute": unstructured grids, polynomials of all points precomputed (default false)
 /// - "write_legendre", "export_legendre", "write_fft", "warning": as "local"
@@ -248,6 +250,9 @@ private:
     template <typename Value, typename GpValue>
     void invtrans_fourier_reduced(const int nlats, const StructuredGrid& g, const int nb_fields,
                                   const Value scl_fourier[], GpValue* const gp_fields[]) const;
+
+    template <typename Value>
+    void cut_negligible_latitudes(const Value* sym, const Value* asym, const double cutoff);
 
     template <typename Value>
     const Value* legendre_sym() const;

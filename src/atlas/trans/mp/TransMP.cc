@@ -15,6 +15,7 @@
 #include <complex>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <type_traits>
 
 #include "eckit/io/DataHandle.h"
@@ -137,6 +138,34 @@ public:
     std::string matrix_multiply() const {
         const auto value = config_.getString("matrix_multiply", "auto");
         return value.empty() ? "auto" : value;
+    }
+
+    // Polar latitudes skipped where the Legendre polynomials are negligible: "auto" (default), "off", or the threshold
+    // (also as a string); returns < 0 for "auto" (see cut_negligible_latitudes), 0 for "off"
+    double polar_cutoff() const {
+        auto invalid = [](const std::string& value) {
+            ATLAS_THROW_EXCEPTION("TransMP: polar_cutoff \"" << value << "\" is not auto, off or a number >= 0");
+        };
+        if (not config_.has("polar_cutoff")) {
+            return -1.;
+        }
+        if (config_.isString("polar_cutoff")) {
+            const auto value = config_.getString("polar_cutoff");
+            if (value == "auto" || value == "off") {
+                return value == "auto" ? -1. : 0.;
+            }
+            char* end           = nullptr;
+            const double number = std::strtod(value.c_str(), &end);
+            if (value.empty() || *end != '\0' || not(number >= 0.)) {
+                invalid(value);
+            }
+            return number;
+        }
+        const double value = config_.getDouble("polar_cutoff");
+        if (not(value >= 0.)) {
+            invalid(std::to_string(value));
+        }
+        return value;
     }
 
     TransMP::Precision precision() const {
@@ -917,6 +946,14 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
                     setup(legendre_sym_, legendre_asym_, own_legendre_);
                 }
             }
+
+            if (precision_ == Precision::fp32) {
+                cut_negligible_latitudes(legendre_sym_fp32_, legendre_asym_fp32_,
+                                         TransParameters(config).polar_cutoff());
+            }
+            else {
+                cut_negligible_latitudes(legendre_sym_, legendre_asym_, TransParameters(config).polar_cutoff());
+            }
         }
 
         // precomputations for Fourier transformations:
@@ -1418,6 +1455,53 @@ const float* TransMP::legendre_asym<float>() const {
 
 // --------------------------------------------------------------------------------------------------------------------
 
+// Latitudes where the Legendre polynomials of wavenumber m are all negligible are skipped (raising nlat0_, the first
+// latitude used, from the pole). Polynomials of high m vanish towards the poles, so at high truncation a large part of
+// the matrices is negligible (on regular grids especially: on reduced grids nlat0_ already skips most of it).
+// Negligible means, by default, below both:
+// - the noise floor of the polynomials themselves: where their true values vanish, the (fp64) recurrence leaves
+//   rounding noise, measured ~T u64 (5e-14 at T639, 1e-13 at T1279), so 10 (T + 1) u64 is above it and skipping
+//   there removes noise rather than signal
+// - u / K, with u the unit roundoff of the working precision and K the number of total wavenumbers of m: the skipped
+//   contributions then sum to at most u * max_n |c_mn|, for any data (the bound that matters in fp32)
+// A given cutoff (> 0) replaces this with an absolute threshold, 0 disables skipping. Only whole latitudes from the
+// pole side are skipped (up to the first non-negligible one).
+template <typename Value>
+void TransMP::cut_negligible_latitudes(const Value* sym, const Value* asym, const double cutoff) {
+    if (cutoff == 0.) {
+        return;
+    }
+    ATLAS_TRACE("Legendre negligible latitudes");
+    const double u     = std::numeric_limits<Value>::epsilon() / 2.;
+    const double noise = 10. * (truncation_ + 1) * std::numeric_limits<double>::epsilon() / 2.;
+    size_t total       = 0;
+    size_t skipped     = 0;
+    for (int jm = 0; jm <= truncation_; jm++) {
+        const size_t nsym      = num_n(truncation_ + 1, jm, true);
+        const size_t nasym     = num_n(truncation_ + 1, jm, false);
+        const double threshold = cutoff > 0. ? cutoff : std::max(noise, u / double(nsym + nasym));
+
+        auto negligible = [&](idx_t jlat) {
+            auto below = [threshold](const Value* p, size_t n) {
+                return std::all_of(p, p + n, [threshold](Value x) { return std::abs(double(x)) < threshold; });
+            };
+            return below(sym + legendre_sym_begin_[jm] + size_t(jlat) * nsym, nsym) &&
+                   below(asym + legendre_asym_begin_[jm] + size_t(jlat) * nasym, nasym);
+        };
+
+        const idx_t first = nlat0_[jm];
+        while (nlat0_[jm] < nlatsLegReduced_ && negligible(nlat0_[jm])) {
+            nlat0_[jm]++;
+        }
+        total += size_t(std::max<idx_t>(nlatsLegReduced_ - first, 0)) * (nsym + nasym);
+        skipped += size_t(nlat0_[jm] - first) * (nsym + nasym);
+    }
+    Log::debug() << "TransMP: Legendre polynomials below " << (cutoff > 0. ? std::to_string(cutoff) : "default")
+                 << " threshold skipped: " << (total ? 100. * double(skipped) / double(total) : 0.) << "%" << std::endl;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
 // Inverse Legendre transform, per zonal wavenumber m: the Fourier coefficients at the latitudes of one hemisphere are
 // the product of the spectral coefficients with the Legendre polynomials. These are split in their parts symmetric
 // and antisymmetric about the equator (even and odd n - m), so that both hemispheres follow from one product each:
@@ -1444,7 +1528,7 @@ void TransMP::invtrans_legendre(const int nlats, const std::vector<SpectralField
                  << nlatsLegReduced_ - nlat0_[0] << " latitudes out of " << nlatsGlobal_ / 2 << std::endl;
     ATLAS_TRACE("Inverse Legendre Transform (matrix_multiply=" + gemm + ")");
 
-    // per m: hemisphere latitudes (closest to the equator) where m is within the reduced grid truncation,
+    // per m: hemisphere latitudes (closest to the equator) where m is not negligible (reduced grid truncation),
     // numbers of symmetric/antisymmetric total wavenumbers (nasym >= 1 as m <= truncation_), and of rows (real and
     // imaginary parts per field, m = 0 is real)
     auto nlats_m = [this](int jm) { return nlatsLegReduced_ - nlat0_[jm]; };
@@ -1472,7 +1556,7 @@ void TransMP::invtrans_legendre(const int nlats, const std::vector<SpectralField
     };
 
     // merge hemispheres: hemisphere latitude jlat (from the pole) is product column nlats_m - nlatsH + jlat, if any.
-    // All entries for this m are written (zero beyond the reduced grid truncation, or the imaginary part for m = 0)
+    // All entries for this m are written (zero if negligible, or the imaginary part for m = 0)
     auto merge = [&](int jm, const Value* fourier_sym, const Value* fourier_asym) {
         const int n_imag   = jm > 0 ? 2 : 1;
         const int nrows    = nrows_m(jm);
@@ -1493,7 +1577,7 @@ void TransMP::invtrans_legendre(const int nlats, const std::vector<SpectralField
         hemisphere(nlatsSH_, Value(-1), [nlats](int jlat) { return nlats - jlat - 1; });
     };
 
-    // Legendre polynomials (total wavenumbers by latitudes) of m, from its first latitude
+    // Legendre polynomials (total wavenumbers by latitudes) of m, from its first non-negligible latitude
     auto polynomials_sym = [this](int jm) {
         return legendre_sym_begin_[jm] + nlat0_[jm] * num_n(truncation_ + 1, jm, true);
     };
