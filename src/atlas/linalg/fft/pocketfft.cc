@@ -61,6 +61,32 @@ namespace atlas::linalg {
         }
     }
 
+    void pocketfft::do_plan_forward_r2c(size_t /*size_in*/, double* /*in*/, std::complex<double>* /*out*/) const {}
+    void pocketfft::do_plan_forward_r2c_many(size_t /*howmany*/, size_t /*size_in*/, size_t /*size_out*/, size_t /*dist_in*/, size_t /*dist_out*/, double* /*in*/, std::complex<double>* /*out*/) const {}
+    void pocketfft::do_forward_r2c(const size_t size_in, double* in, std::complex<double>* out) const {
+        ATLAS_TRACE("pocketfft::forward_r2c");
+        static const pf::stride_t stride_in{sizeof(double)}; // in bytes
+        static const pf::stride_t stride_out{sizeof(std::complex<double>)}; // in bytes
+        constexpr size_t axis = 0;
+        constexpr double fct = 1.0;
+        constexpr size_t nthreads = 1;
+        pf::shape_t shape_in{size_in};
+        pf::r2c(shape_in, stride_in, stride_out, axis, pf::FORWARD, in, out, fct, nthreads);
+    }
+    void pocketfft::do_forward_r2c_many(size_t howmany, size_t size_in, size_t /*size_out*/, size_t dist_in, size_t dist_out, double* in, std::complex<double>* out) const {
+        ATLAS_TRACE("pocketfft::forward_r2c");
+        static const pf::stride_t stride_in{sizeof(double)}; // in bytes
+        static const pf::stride_t stride_out{sizeof(std::complex<double>)}; // in bytes
+        constexpr size_t axis = 0;
+        constexpr double fct = 1.0;
+        constexpr size_t nthreads = 1;
+        const pf::shape_t shape_in{size_in};
+
+        atlas_omp_parallel_for(size_t j=0; j<howmany; ++j) {
+            pf::r2c(shape_in, stride_in, stride_out, axis, pf::FORWARD, in+j*dist_in, out+j*dist_out, fct, nthreads);
+        }
+    }
+
 }  // namespace atlas::linalg
 
 #else
@@ -76,6 +102,14 @@ namespace atlas::linalg {
         THROW_ATLAS_POCKETFFT_NOT_SUPPORTED();
     }
     void pocketfft::do_inverse_c2r_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, std::complex<double>* in, double* out) const {
+        THROW_ATLAS_POCKETFFT_NOT_SUPPORTED();
+    }
+    void pocketfft::do_plan_forward_r2c(size_t /*size_in*/, double* /*in*/, std::complex<double>* /*out*/) const {}
+    void pocketfft::do_plan_forward_r2c_many(size_t /*howmany*/, size_t /*size_in*/, size_t /*size_out*/, size_t /*dist_in*/, size_t /*dist_out*/, double* /*in*/, std::complex<double>* /*out*/) const {}
+    void pocketfft::do_forward_r2c(const size_t /*size_in*/, double* /*in*/, std::complex<double>* /*out*/) const {
+        THROW_ATLAS_POCKETFFT_NOT_SUPPORTED();
+    }
+    void pocketfft::do_forward_r2c_many(size_t, size_t, size_t, size_t, size_t, double*, std::complex<double>*) const {
         THROW_ATLAS_POCKETFFT_NOT_SUPPORTED();
     }
 

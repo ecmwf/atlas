@@ -72,12 +72,31 @@ public:
         do_inverse_c2r(size_out, in, out);
     }
 
+    // Forward real-to-complex transforms (unnormalised: out_k = sum_j in_j exp(-2 pi i j k / n)), of size_in real
+    // values to size_in / 2 + 1 complex values; the input is preserved
+    void plan_forward_r2c_many(size_t howmany, size_t size_in, double* in, std::complex<double>* out) const {
+        do_plan_forward_r2c_many(howmany, size_in, size_in / 2 + 1, size_in, size_in / 2 + 1, in, out);
+    }
+    void forward_r2c_many(size_t howmany, size_t size_in, double* in, std::complex<double>* out) const {
+        do_forward_r2c_many(howmany, size_in, size_in / 2 + 1, size_in, size_in / 2 + 1, in, out);
+    }
+    void plan_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const {
+        do_plan_forward_r2c(size_in, in, out);
+    }
+    void forward_r2c(size_t size_in, double* in, std::complex<double>* out) const {
+        do_forward_r2c(size_in, in, out);
+    }
+
 private:
 
     virtual void do_plan_inverse_c2r_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, std::complex<double>* in, double* out) const = 0;
     virtual void do_inverse_c2r_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, std::complex<double>* in, double* out) const = 0;
     virtual void do_plan_inverse_c2r(size_t size_out, std::complex<double>* in, double* out) const = 0;
     virtual void do_inverse_c2r(size_t size_out, std::complex<double>* in, double* out) const = 0;
+    virtual void do_plan_forward_r2c_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, double* in, std::complex<double>* out) const = 0;
+    virtual void do_forward_r2c_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, double* in, std::complex<double>* out) const = 0;
+    virtual void do_plan_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const = 0;
+    virtual void do_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const = 0;
 
 };
 
@@ -96,6 +115,10 @@ private:
     void do_inverse_c2r_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, std::complex<double>* in, double* out) const override;
     void do_plan_inverse_c2r(size_t size_out, std::complex<double>* in, double* out) const override;
     void do_inverse_c2r(size_t size_out, std::complex<double>* in, double* out) const override;
+    void do_plan_forward_r2c_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, double* in, std::complex<double>* out) const override;
+    void do_forward_r2c_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, double* in, std::complex<double>* out) const override;
+    void do_plan_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const override;
+    void do_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const override;
 
 private:
     struct FFTW_Plans;
@@ -116,6 +139,10 @@ private:
     void do_inverse_c2r_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, std::complex<double>* in, double* out) const override;
     void do_plan_inverse_c2r(size_t size_out, std::complex<double>* in, double* out) const override;
     void do_inverse_c2r(size_t size_out, std::complex<double>* in, double* out) const override;
+    void do_plan_forward_r2c_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, double* in, std::complex<double>* out) const override;
+    void do_forward_r2c_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, double* in, std::complex<double>* out) const override;
+    void do_plan_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const override;
+    void do_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const override;
 };
 
 } // namespace atlas::linalg
