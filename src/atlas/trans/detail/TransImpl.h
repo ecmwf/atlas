@@ -136,6 +136,22 @@ public:
                           const eckit::Configuration& = util::NoConfig()) const = 0;
 
     /*!
+   * @brief Inverse transform of scalar fields held separately: one pointer per field, to its spectral coefficients
+   * and to its grid-point values (the layouts of a single field). By default, the fields are interlaced, transformed
+   * together and split; a backend reading and writing them in place overrides it.
+   */
+    virtual void invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], double* const gp_fields[],
+                          const eckit::Configuration& = util::NoConfig()) const;
+
+    /*!
+   * @brief Inverse transform of scalar and vorticity/divergence fields held separately (one pointer per field, as
+   * above). Grid-point fields: u of each vorticity/divergence pair, then v of each pair, then the scalars.
+   */
+    virtual void invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], const int nb_vordiv_fields,
+                          const double* const vorticity_spectra[], const double* const divergence_spectra[],
+                          double* const gp_fields[], const eckit::Configuration& = util::NoConfig()) const;
+
+    /*!
    * @brief invtrans_adj
    * @param nb_scalar_fields
    * @param scalar_spectra
@@ -183,6 +199,15 @@ public:
 
     // deprecated
     virtual size_t spectralCoefficients() const { return nb_spectral_coefficients(); }
+
+protected:
+    /// Fields held separately (one pointer per field) through the interleaved transforms: interlaced, transformed and
+    /// split, with nb_spectral and nb_gridpoints the numbers of spectral coefficients and of grid points of one field
+    /// on this task (the default, and backends with their own numbers)
+    void invtrans_interlaced(const int nb_scalar_fields, const double* const scalar_spectra[],
+                             const int nb_vordiv_fields, const double* const vorticity_spectra[],
+                             const double* const divergence_spectra[], double* const gp_fields[], size_t nb_spectral,
+                             size_t nb_gridpoints, const eckit::Configuration&) const;
 
 private:
     friend class TransInterface;

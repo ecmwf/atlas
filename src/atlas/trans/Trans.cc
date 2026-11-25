@@ -201,6 +201,18 @@ void Trans::invtrans(const int nb_vordiv_fields, const double vorticity_spectra[
     get()->invtrans(nb_vordiv_fields, vorticity_spectra, divergence_spectra, gp_fields, options(config));
 }
 
+void Trans::invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], double* const gp_fields[],
+                     const eckit::Configuration& config) const {
+    get()->invtrans(nb_scalar_fields, scalar_spectra, gp_fields, options(config));
+}
+
+void Trans::invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], const int nb_vordiv_fields,
+                     const double* const vorticity_spectra[], const double* const divergence_spectra[],
+                     double* const gp_fields[], const eckit::Configuration& config) const {
+    get()->invtrans(nb_scalar_fields, scalar_spectra, nb_vordiv_fields, vorticity_spectra, divergence_spectra,
+                    gp_fields, options(config));
+}
+
 /*!
  * @brief invtrans_adj
  * @param nb_scalar_fields

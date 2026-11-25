@@ -518,6 +518,21 @@ void TransIFS::invtrans(const int nb_vordiv_fields, const double vorticity_spect
 
 ///////////////////////////////////////////////////////////////////////////////
 
+void TransIFS::invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], const int nb_vordiv_fields,
+                        const double* const vorticity_spectra[], const double* const divergence_spectra[],
+                        double* const gp_fields[], const eckit::Configuration& config) const {
+    // per field: the spectral coefficients of this task; the grid points of this task (unblocked), or with option
+    // global of the globe on the first task (none on the others)
+    TransParameters params(*this, config);
+    ATLAS_ASSERT_MSG(params.global() || params.ngpblks() == 1,
+                     "TransIFS::invtrans: fields held separately need ngpblks 1");
+    const int nb_gp = params.global() ? (myproc(0) == 0 ? ngptotg() : 0) : ngptot();
+    invtrans_interlaced(nb_scalar_fields, scalar_spectra, nb_vordiv_fields, vorticity_spectra, divergence_spectra,
+                        gp_fields, size_t(nspec2()), size_t(nb_gp), config);
+}
+
+///////////////////////////////////////////////////////////////////////////////
+
 
 void TransIFS::invtrans_adj(const int nb_scalar_fields, const double gp_fields[], double scalar_spectra[],
                             const eckit::Configuration& config) const {
