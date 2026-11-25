@@ -103,3 +103,10 @@ ecbuild_add_test( TARGET atlas_test_trans_localcache
   CONDITION atlas_HAVE_ATLAS_TRANS
 )
 
+
+ecbuild_add_test( TARGET atlas_test_trans_mp
+  SOURCES   test_trans_mp.cc
+  LIBS      atlas
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
+  CONDITION atlas_HAVE_ATLAS_TRANS
+)
