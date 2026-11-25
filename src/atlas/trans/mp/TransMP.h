@@ -57,7 +57,12 @@ int fourier_truncation(const int truncation,  // truncation
 /// grids (global, or regional as a crop of a global grid). Unstructured grids are transformed point by point, in fp64.
 ///
 /// Configuration:
-/// - "matrix_multiply": eckit dense backend of the Legendre matrix multiplications (default: eckit's default)
+/// - "precision": "fp64" (default) or "fp32", the working precision on structured grids: Legendre polynomials (and
+///   their caches), Legendre products, Fourier coefficients and FFTs. Polynomials are computed in fp64, then rounded;
+///   vorticity/divergence to U/V is spectral, in fp64; input and output arrays are fp64
+///   (converted on the fly); unstructured grids are always transformed in fp64
+/// - "matrix_multiply": eckit dense backend of the (fp64) Legendre matrix multiplications (default: eckit's default);
+///   fp32 uses BLAS
 /// - "fft": "FFTW" (default) or "pocketfft"
 /// - "precompute": unstructured grids, polynomials of all points precomputed (default false)
 /// - "write_legendre", "export_legendre", "write_fft", "warning": as "local"
@@ -66,6 +71,12 @@ int fourier_truncation(const int truncation,  // truncation
 
 class TransMP : public trans::TransImpl {
 public:
+    enum class Precision
+    {
+        fp64,
+        fp32
+    };
+
     TransMP(const Grid&, const long truncation, const eckit::Configuration& = util::NoConfig());
     TransMP(const Grid&, const Domain&, const long truncation, const eckit::Configuration& = util::NoConfig());
     TransMP(const Cache&, const Grid&, const long truncation, const eckit::Configuration& = util::NoConfig());
@@ -135,6 +146,8 @@ public:
     virtual void invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], const int nb_vordiv_fields,
                           const double* const vorticity_spectra[], const double* const divergence_spectra[],
                           double* const gp_fields[], const eckit::Configuration& = util::NoConfig()) const override;
+
+    Precision precision() const { return precision_; }
 
     virtual void invtrans_adj(const int nb_scalar_fields, const double gp_fields[], const int nb_vordiv_fields,
                               double vorticity_spectra[], double divergence_spectra[], double scalar_spectra[],
@@ -208,7 +221,7 @@ private:
                          const std::vector<SpectralField<IOValue>>& divergence, IOValue* const gp_fields[]) const;
 
     // The first nb_wind_fields fields are U = u cos(lat), V = v cos(lat). Structured grids in the working precision
-    // Value, with spectral/grid-point data precision IOValue
+    // Value (precision_ for "dispatch"), with spectral/grid-point data precision IOValue
     template <typename IOValue>
     void invtrans_structured_dispatch(const std::vector<SpectralField<IOValue>>& spectra, const int nb_wind_fields,
                                       IOValue* const gp_fields[]) const;
@@ -270,7 +283,10 @@ private:
     std::vector<double> unstructured_legendre_;  // unstructured grids, if precomputed: polynomials of each point
     double* legendre_sym_{nullptr};
     double* legendre_asym_{nullptr};
+    float* legendre_sym_fp32_{nullptr};   // if precision_ is fp32
+    float* legendre_asym_fp32_{nullptr};  // if precision_ is fp32
     bool own_legendre_{false};            // legendre_sym_/asym_ allocated here (not in a cache)
+    bool own_legendre_fp32_{false};       // legendre_sym_fp32_/asym_fp32_ allocated here (not in a cache)
     double* fourier_{nullptr};
     std::vector<size_t> legendre_sym_begin_;
     std::vector<size_t> legendre_asym_begin_;
@@ -285,6 +301,7 @@ private:
     std::unique_ptr<detail::FFT_Data> fft_data_;
     std::unique_ptr<linalg::FFT> fft_;
 
+    Precision precision_;  // before members initialised from it
     std::string linalg_backend_;  // eckit dense backend of the (fp64) matrix multiplications
     std::string fft_backend_;
     int warning_ = 0;

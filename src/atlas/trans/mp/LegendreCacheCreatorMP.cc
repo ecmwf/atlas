@@ -58,6 +58,11 @@ std::string hash(const eckit::Configuration& config) {
     // Add options and other unique keys
     h << "flt" << config.getBool("flt", false);
 
+    // caches are in the transform working precision (fp64 caches keep the identifiers they had without it)
+    if (auto precision = config.getString("precision", "fp64"); precision != "fp64") {
+        h << "precision" << precision;
+    }
+
     return truncate(h.digest());
 }
 
@@ -145,7 +150,8 @@ Cache LegendreCacheCreatorMP::create() const {
 }
 
 size_t LegendreCacheCreatorMP::estimate() const {
-    return size_t(truncation_ * truncation_ * truncation_) / 2 * sizeof(double);
+    const size_t bytes = config_.getString("precision", "fp64") == "fp32" ? sizeof(float) : sizeof(double);
+    return size_t(truncation_ * truncation_ * truncation_) / 2 * bytes;
 }
 
 

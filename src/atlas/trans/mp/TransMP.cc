@@ -52,6 +52,14 @@ static constexpr double latPole = 89.9999999;
 // (latPole=89.9999999 seems to produce the best accuracy. Moving it further away
 //  or closer to the pole both increase the errors!)
 
+#if ATLAS_HAVE_BLAS
+extern "C" {
+void sgemm_(const char* transa, const char* transb, const int* m, const int* n, const int* k, const float* alpha,
+            const float* A, const int* lda, const float* B, const int* ldb, const float* beta, float* C,
+            const int* ldc);
+}
+#endif
+
 namespace atlas {
 namespace trans::mp {
 
@@ -123,6 +131,17 @@ public:
 
     // eckit dense backend of the (fp64) matrix multiplications, empty for its default
     std::string matrix_multiply() const { return config_.getString("matrix_multiply", ""); }
+
+    TransMP::Precision precision() const {
+        const auto value = config_.getString("precision", "fp64");
+        if (value == "fp64") {
+            return TransMP::Precision::fp64;
+        }
+        if (value == "fp32") {
+            return TransMP::Precision::fp32;
+        }
+        ATLAS_THROW_EXCEPTION("TransMP: precision \"" << value << "\" is not one of the supported: fp64, fp32");
+    }
 
 private:
     const eckit::Configuration& config_;
@@ -225,7 +244,7 @@ size_t add_padding(size_t n) {
     return size_t(std::ceil(n / 8.)) * 8;
 }
 
-// C = A B, column-major A (m x k), B (k x n) and C (m x n): GEMM of an eckit dense backend
+// C = A B, column-major A (m x k), B (k x n) and C (m x n): GEMM of an eckit dense backend (fp64), or of BLAS (fp32)
 void matrix_multiply(const double* A, const double* B, double* C, int m, size_t k, int n,
                      const linalg::dense::Backend& backend) {
     linalg::Matrix a(const_cast<double*>(A), m, k);
@@ -233,6 +252,17 @@ void matrix_multiply(const double* A, const double* B, double* C, int m, size_t 
     linalg::Matrix c(C, m, n);
     linalg::matrix_multiply(a, b, c, backend);
 }
+
+#if ATLAS_HAVE_BLAS
+void blas_gemm(const float* A, const float* B, float* C, int m, size_t k, int n) {
+    const char trans  = 'N';
+    const float alpha = 1;
+    const float beta  = 0;
+    const int ik      = int(k);
+    const int ldb     = std::max(ik, 1);
+    sgemm_(&trans, &trans, &m, &n, &ik, &alpha, A, &m, B, &ldb, &beta, C, &m);
+}
+#endif
 
 // Fourier coefficients of one latitude (real/imaginary pairs, for m = 0..truncation, stride_m apart), as input to a
 // complex-to-real FFT of n points: wavenumbers above the truncation (up to the Nyquist wavenumber) are zero
@@ -311,6 +341,7 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
     fft_cache_(cache.fft().data()),
     fft_cachesize_(cache.fft().size()),
     fft_data_(new detail::FFT_Data),
+    precision_(TransParameters{config}.precision()),
     fft_backend_(TransParameters{config}.fft()),
     warning_(TransParameters{config}.warning()) {
     ATLAS_TRACE("TransMP constructor");
@@ -334,6 +365,10 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
     }
 
     linalg_backend_ = TransParameters{config}.matrix_multiply();
+    if (precision_ == Precision::fp32 && (not ATLAS_HAVE_BLAS || not linalg_backend_.empty())) {
+        ATLAS_THROW_EXCEPTION("TransMP: precision fp32 requires atlas with BLAS (its matrix multiplications, not those "
+                              "of an eckit dense backend)");
+    }
 
     if (mpi::size() > 1) {
         ATLAS_THROW_EXCEPTION("TransMP is not implemented for more than 1 MPI task.");
@@ -557,17 +592,25 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
                 legendre_asym_begin_[jm + 1] = size_asym;
             }
 
-            // Tables computed, or read from a cache (with the layout of "local")
+            // Tables in the working precision: computed, or read from a cache in that precision (same layout in both)
             const size_t size           = size_sym + size_asym;
             const std::string file_path = TransParameters(config).write_legendre();
             const bool export_legendre  = TransParameters(config).export_legendre();
 
             if (legendre_cache_) {
-                ATLAS_ASSERT_MSG(legendre_cachesize_ == sizeof(double) * size,
-                                 "TransMP: Legendre cache does not match grid/truncation");
+                const bool fp32 = precision_ == Precision::fp32;
+                ATLAS_ASSERT_MSG(legendre_cachesize_ == (fp32 ? sizeof(float) : sizeof(double)) * size,
+                                 "TransMP: Legendre cache does not match grid/truncation/precision");
+
                 ReadCache legendre(legendre_cache_);
-                legendre_sym_  = legendre.read<double>(size_sym);
-                legendre_asym_ = legendre.read<double>(size_asym);
+                if (fp32) {
+                    legendre_sym_fp32_  = legendre.read<float>(size_sym);
+                    legendre_asym_fp32_ = legendre.read<float>(size_asym);
+                }
+                else {
+                    legendre_sym_  = legendre.read<double>(size_sym);
+                    legendre_asym_ = legendre.read<double>(size_asym);
+                }
                 ATLAS_ASSERT(legendre.pos == legendre_cachesize_);
                 // TODO: check this is all aligned...
             }
@@ -596,6 +639,16 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
                     ATLAS_TRACE_SCOPE("Legendre precomputations (structured)") {
                         compute_legendre_polynomials(truncation_ + 1, nlatsLeg_, lats.data(), sym, asym,
                                                      legendre_sym_begin_.data(), legendre_asym_begin_.data());
+
+                        // padding (aligning each zonal wavenumber's block) zero, so that caches are reproducible
+                        auto zero_padding = [&](Value* leg, const std::vector<size_t>& begin, bool symmetric) {
+                            for (int jm = 0; jm <= truncation_ + 1; jm++) {
+                                const size_t n = num_n(truncation_ + 1, jm, symmetric) * nlatsLeg;
+                                std::fill(leg + begin[jm] + n, leg + begin[jm + 1], Value(0));
+                            }
+                        };
+                        zero_padding(sym, legendre_sym_begin_, true);
+                        zero_padding(asym, legendre_asym_begin_, false);
                     }
                     if (file_path.size()) {
                         ATLAS_TRACE("Write LegendreCache to file");
@@ -608,7 +661,12 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
                     }
                 };
 
-                setup(legendre_sym_, legendre_asym_, own_legendre_);
+                if (precision_ == Precision::fp32) {
+                    setup(legendre_sym_fp32_, legendre_asym_fp32_, own_legendre_fp32_);
+                }
+                else {
+                    setup(legendre_sym_, legendre_asym_, own_legendre_);
+                }
             }
         }
 
@@ -719,6 +777,10 @@ TransMP::~TransMP() {
         if (own_legendre_) {
             free_aligned(legendre_sym_, "symmetric");
             free_aligned(legendre_asym_, "asymmetric");
+        }
+        if (own_legendre_fp32_) {
+            free_aligned(legendre_sym_fp32_, "symmetric (fp32)");
+            free_aligned(legendre_asym_fp32_, "asymmetric (fp32)");
         }
         if (useFFT_) {
             free_aligned(fft_data_->in);
@@ -975,7 +1037,12 @@ std::vector<T*> TransMP::contiguous(T gp_fields[], int nb_fields) const {
 template <typename IOValue>
 void TransMP::invtrans_structured_dispatch(const std::vector<SpectralField<IOValue>>& spectra, const int nb_wind_fields,
                                            IOValue* const gp_fields[]) const {
-    invtrans_structured<double>(spectra, nb_wind_fields, gp_fields);
+    if (precision_ == Precision::fp32) {
+        invtrans_structured<float>(spectra, nb_wind_fields, gp_fields);
+    }
+    else {
+        invtrans_structured<double>(spectra, nb_wind_fields, gp_fields);
+    }
 }
 
 // --------------------------------------------------------------------------------------------------------------------
@@ -1090,6 +1157,16 @@ const double* TransMP::legendre_asym<double>() const {
     return legendre_asym_;
 }
 
+template <>
+const float* TransMP::legendre_sym<float>() const {
+    return legendre_sym_fp32_;
+}
+
+template <>
+const float* TransMP::legendre_asym<float>() const {
+    return legendre_asym_fp32_;
+}
+
 // --------------------------------------------------------------------------------------------------------------------
 
 // Inverse Legendre transform, per zonal wavenumber m: the Fourier coefficients at the latitudes of one hemisphere are
@@ -1105,7 +1182,8 @@ void TransMP::invtrans_legendre(const int nlats, const std::vector<SpectralField
                                 Value scl_fourier[]) const {
     const int nb_fields = int(spectra.size());
 
-    const std::string gemm = "eckit " + linalg_backend_;
+    // GEMM: the eckit dense backend (fp64), BLAS (fp32)
+    const std::string gemm = std::is_same_v<Value, double> ? "eckit " + linalg_backend_ : "blas";
     Log::debug() << "TransMP::invtrans_legendre: Legendre products with \"" << gemm << "\" using "
                  << nlatsLegReduced_ - nlat0_[0] << " latitudes out of " << nlatsGlobal_ / 2 << std::endl;
     ATLAS_TRACE("Inverse Legendre Transform (matrix_multiply=" + gemm + ")");
@@ -1180,7 +1258,14 @@ void TransMP::invtrans_legendre(const int nlats, const std::vector<SpectralField
     const linalg::dense::Backend backend{linalg_backend_};
 
     auto legendre_gemm = [&](const Value* A, const Value* B, Value* C, int m, size_t k, int n) {
-        matrix_multiply(A, B, C, m, k, n, backend);
+        if constexpr (std::is_same_v<Value, double>) {
+            matrix_multiply(A, B, C, m, k, n, backend);
+        }
+        else {
+#if ATLAS_HAVE_BLAS
+            blas_gemm(A, B, C, m, k, n);
+#endif
+        }
     };
 
     for (int jm = 0; jm <= truncation_; jm++) {
