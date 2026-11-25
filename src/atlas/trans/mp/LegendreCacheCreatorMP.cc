@@ -85,7 +85,7 @@ std::string LegendreCacheCreatorMP::uid() const {
 
             const double dy_2 = 90. / double(g.ny());
             bool shifted_lat  = eckit::types::is_approximately_equal(g.y().front(), 90. - dy_2) &&
-                               eckit::types::is_approximately_equal(g.y().back(), -90. + dy_2);
+                                eckit::types::is_approximately_equal(g.y().back(), -90. + dy_2);
             bool standard_lat = eckit::types::is_approximately_equal(g.y().front(), 90.) &&
                                 eckit::types::is_approximately_equal(g.y().back(), -90.);
 
@@ -120,8 +120,7 @@ std::string LegendreCacheCreatorMP::uid() const {
 
 LegendreCacheCreatorMP::~LegendreCacheCreatorMP() = default;
 
-LegendreCacheCreatorMP::LegendreCacheCreatorMP(const Grid& grid, int truncation,
-                                                     const eckit::Configuration& config):
+LegendreCacheCreatorMP::LegendreCacheCreatorMP(const Grid& grid, int truncation, const eckit::Configuration& config):
     grid_(grid), truncation_(truncation), config_(config) {}
 
 bool LegendreCacheCreatorMP::supported() const {
