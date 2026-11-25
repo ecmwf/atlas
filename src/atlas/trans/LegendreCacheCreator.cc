@@ -24,6 +24,7 @@
 #include "atlas/trans/ifs/LegendreCacheCreatorIFS.h"
 #endif
 #include "atlas/trans/local/LegendreCacheCreatorLocal.h"
+#include "atlas/trans/mp/LegendreCacheCreatorMP.h"
 
 namespace atlas {
 namespace trans {
@@ -52,6 +53,7 @@ struct force_link {
         load_builder<LegendreCacheCreatorIFS>();
 #endif
         load_builder<LegendreCacheCreatorLocal>();
+        load_builder<mp::LegendreCacheCreatorMP>();
     }
 };
 

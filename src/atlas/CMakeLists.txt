@@ -617,6 +617,12 @@ trans/local/VorDivToUVLocal.h
 trans/local/VorDivToUVLocal.cc
 trans/local/LegendreCacheCreatorLocal.h
 trans/local/LegendreCacheCreatorLocal.cc
+trans/mp/TransMP.h
+trans/mp/TransMP.cc
+trans/mp/LegendrePolynomialsMP.h
+trans/mp/LegendrePolynomialsMP.cc
+trans/mp/LegendreCacheCreatorMP.h
+trans/mp/LegendreCacheCreatorMP.cc
 trans/detail/TransFactory.h
 trans/detail/TransFactory.cc
 trans/detail/TransImpl.h
