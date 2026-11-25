@@ -33,38 +33,45 @@ namespace trans::mp {
 // Ported to C++ by:
 // Andreas Mueller *ECMWF*
 //
-void compute_zfn(const int trc, double zfn[]);
+// Polynomials are always computed in double precision; only their storage (compute_legendre_polynomials) can be
+// single precision.
 
-
-// Workspace to avoid repeated allocations
+// Latitude-independent part of the computation (series and recurrence coefficients), and scratch space: set up once
+// per truncation, then reused for every latitude
 struct LegendrePolynomialsWorkspace {
-    LegendrePolynomialsWorkspace(int trc) {
-        vsin.reserve(trc+1);
-        vcos.reserve(trc+1);
-    }
-    std::vector<double> vsin;
+    explicit LegendrePolynomialsWorkspace(int trc);
+
+    static constexpr int batch = 8;  // latitudes computed together (see compute_legendre_polynomials)
+
+    struct Recurrence {
+        double c;
+        double d;
+        double e;
+    };
+
+    const int trc;
+    std::vector<double> zfn;        // Taylor series coefficients, Belousov (19) and (21)
+    std::vector<Recurrence> recur;  // general recurrence coefficients, Belousov (17), indexed as legpol
+    std::vector<double> vsin;       // per latitude of a batch
     std::vector<double> vcos;
 };
 
-void compute_legendre_polynomials_lat(const int trc,     // truncation (in)
-                                      const double lat,  // latitude in radians (in)
-                                      double legpol[],   // legendre polynomials
-                                      double zfn[],
-                                      LegendrePolynomialsWorkspace& w); // workspace to avoid allocations
+// Legendre polynomials at one latitude, for 0 <= m <= n <= trc, indexed by (2 * trc + 3 - m) * m / 2 + n - m
+void compute_legendre_polynomials_lat(const double lat,                // latitude in radians (in)
+                                      double legpol[],                 // legendre polynomials (out)
+                                      LegendrePolynomialsWorkspace&);  // for the truncation (in/scratch)
 
+template <typename Value>
 void compute_legendre_polynomials(
-    const int trc,             // truncation (in)
-    const int nlats,           // number of latitudes
-    const double lats[],       // latitudes in radians (in)
-    double legendre_sym[],     // values of associated Legendre functions, symmetric part
-    double legendre_asym[],    // values of associated Legendre functions, asymmetric part
-    size_t leg_start_sym[],    // start indices for different zonal wave numbers, symmetric part
-    size_t leg_start_asym[]);  // start indices for different zonal wave numbers, asymmetric part
+    const int trc,                   // truncation (in)
+    const int nlats,                 // number of latitudes
+    const double lats[],             // latitudes in radians (in)
+    Value legendre_sym[],            // values of associated Legendre functions, symmetric part
+    Value legendre_asym[],           // values of associated Legendre functions, asymmetric part
+    const size_t leg_start_sym[],    // start indices for different zonal wave numbers, symmetric part
+    const size_t leg_start_asym[]);  // start indices for different zonal wave numbers, asymmetric part
 
-void compute_legendre_polynomials_all(const int trc,        // truncation (in)
-                                      const int nlats,      // number of latitudes
-                                      const double lats[],  // latitudes in radians (in)
-                                      double legendre[]);   // legendre polynomials for all latitudes
+// legendre polynomials for all latitudes
 
 // --------------------------------------------------------------------------------------------------------------------
 
