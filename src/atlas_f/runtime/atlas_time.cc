@@ -35,7 +35,8 @@ int atlas_time_wall_now(std::int64_t* seconds, std::int64_t* nanoseconds) {
     *nanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(now - whole_seconds).count();
     const auto time = std::chrono::system_clock::to_time_t(
         std::chrono::time_point_cast<std::chrono::system_clock::duration>(whole_seconds));
-    if constexpr (std::numeric_limits<std::time_t>::digits > std::numeric_limits<std::int64_t>::digits) {
+    constexpr int target_digits = std::numeric_limits<std::int64_t>::digits;
+    if constexpr (std::numeric_limits<std::time_t>::digits > target_digits) {
         if (time > static_cast<std::time_t>(std::numeric_limits<std::int64_t>::max())) {
             return ERANGE;
         }
