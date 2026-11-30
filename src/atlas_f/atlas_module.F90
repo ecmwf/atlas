@@ -17,6 +17,9 @@ module atlas_module
 !
 !------------------------------------------------------------------------------
 
+use atlas_time_module, only: atlas_steady_clock_now, atlas_stopwatch, atlas_wall_time, atlas_wall_time_now, &
+    & atlas_wall_time_from_unix, atlas_time_abort_handler, atlas_time_set_abort_handler, &
+    & atlas_time_reset_abort_handler
 use atlas_Field_module, only: &
     & atlas_Field, &
     & atlas_real, &

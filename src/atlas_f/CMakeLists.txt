@@ -261,8 +261,10 @@ ecbuild_add_library( TARGET atlas_f
         internals/Library.h
         internals/Library.cc
         runtime/atlas_trace.cc
+        runtime/atlas_time.cc
         runtime/atlas_Deprecation_module.F90
         runtime/atlas_Trace_module.F90
+        runtime/atlas_time_module.F90
         ${atlas_trans_srcs}
         ${atlas_interpolation_srcs}
         ${atlas_numerics_srcs}
