@@ -44,3 +44,5 @@ add_fctest( TARGET atlas_fctest_trace
 )
 
 endif()
+
+include( ${CMAKE_CURRENT_SOURCE_DIR}/test_expected_failure.cmake )
