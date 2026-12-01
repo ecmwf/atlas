@@ -45,4 +45,13 @@ add_fctest( TARGET atlas_fctest_trace
 
 endif()
 
+if( TARGET atlas_f )
+ecbuild_add_test( TARGET atlas_test_time_fortran
+  SOURCES     test_time_fortran.F90 test_time_reference.cc
+  LINKER_LANGUAGE Fortran
+  LIBS        atlas_f
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
+)
+endif()
+
 include( ${CMAKE_CURRENT_SOURCE_DIR}/test_expected_failure.cmake )
