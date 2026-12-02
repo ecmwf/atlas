@@ -308,6 +308,9 @@ jobs:
     needs: [ci-approval, context, label-gate, validate, resolve, rebuild-producers]
     if: ${{ (!cancelled() && !failure() && needs['validate'].result == 'success' && needs['resolve'].result == 'success') && needs['label-gate'].outputs.run == 'true' && (needs['label-gate'].outputs.depth == 'all' || needs['label-gate'].outputs.depth >= 1) && !contains(needs['label-gate'].outputs.quarantined, ',atlas-orca,') }}
     uses: ecmwf/atlas-orca/.github/workflows/cross-repo-trigger.yml@develop
+    permissions:
+      actions: read
+      contents: read
     with:
       from-repo: ${{ github.repository }}
       from-sha: ${{ needs.context.outputs.head-sha }}
@@ -324,6 +327,9 @@ jobs:
     needs: [ci-approval, context, label-gate, validate, resolve, rebuild-producers]
     if: ${{ (!cancelled() && !failure() && needs['validate'].result == 'success' && needs['resolve'].result == 'success') && needs['label-gate'].outputs.run == 'true' && (needs['label-gate'].outputs.depth == 'all' || needs['label-gate'].outputs.depth >= 1) && !contains(needs['label-gate'].outputs.quarantined, ',mir,') }}
     uses: ecmwf/mir/.github/workflows/cross-repo-trigger.yml@develop
+    permissions:
+      actions: read
+      contents: read
     with:
       from-repo: ${{ github.repository }}
       from-sha: ${{ needs.context.outputs.head-sha }}
@@ -347,6 +353,9 @@ jobs:
       - atlas_orca
     if: ${{ (!cancelled() && !failure() && needs['validate'].result == 'success' && needs['resolve'].result == 'success' && needs['atlas_orca'].result == 'success') && needs['label-gate'].outputs.run == 'true' && (needs['label-gate'].outputs.depth == 'all' || needs['label-gate'].outputs.depth >= 2) && !contains(needs['label-gate'].outputs.quarantined, ',multio,') }}
     uses: ecmwf/multio/.github/workflows/cross-repo-trigger.yml@develop
+    permissions:
+      actions: read
+      contents: read
     with:
       from-repo: ${{ github.repository }}
       from-sha: ${{ needs.context.outputs.head-sha }}
