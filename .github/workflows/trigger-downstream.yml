@@ -121,7 +121,7 @@ jobs:
         with:
           client-id: ${{ vars.CI_READER_APP_CLIENT_ID }}
           private-key: ${{ secrets.CI_READER_APP_PRIVATE_KEY }}
-          repositories: atlas,atlas-orca,ecbuild,eccodes,eckit,fckit,fdb,metkit,mir,multio,stack-dependencies
+          repositories: atlas,atlas-orca,ecbuild,eccodes,eccodes-python,eckit,fckit,fdb,findlibs,metkit,mir,multio,odc,stack-dependencies
           permissions: contents:read actions:read
       - name: Pin the commits the upstream's CI resolved
         env:
@@ -262,7 +262,7 @@ jobs:
         uses: ecmwf/ci-infrastructure/actions/dispatch-producers@main
         with:
           dispatch-plans: ${{ needs.resolve.outputs.dispatch-plans }}
-          repositories: atlas,atlas-orca,ecbuild,eccodes,eckit,fckit,fdb,metkit,mir,multio,stack-dependencies
+          repositories: atlas,atlas-orca,ecbuild,eccodes,eccodes-python,eckit,fckit,fdb,findlibs,metkit,mir,multio,odc,stack-dependencies
           client-id: ${{ vars.CI_DISPATCHER_APP_CLIENT_ID }}
           app-private-key: ${{ secrets.CI_DISPATCHER_APP_PRIVATE_KEY }}
     if: ${{ needs['label-gate'].outputs.run == 'true' }}
