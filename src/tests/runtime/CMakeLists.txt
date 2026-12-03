@@ -53,3 +53,5 @@ ecbuild_add_test( TARGET atlas_test_time_fortran
   ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
 )
 endif()
+
+include( ${CMAKE_CURRENT_SOURCE_DIR}/test_expected_failure.cmake )
