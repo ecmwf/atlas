@@ -513,13 +513,13 @@ CASE("mp Legendre cache: in the working precision, layout of local, padding zero
 
 //-----------------------------------------------------------------------------
 
-CASE("mp Legendre matrix multiplications: kernel, BLAS GEMM, or eckit dense backend GEMM (fp64)") {
+CASE("mp Legendre matrix multiplications: kernel or BLAS GEMM, other choices rejected") {
     const int T = 31;
     Grid grid("O32");
     for (int nb_fields : {1, 3, 6}) {
         auto sp  = random_spectra(T, nb_fields);
         auto ref = invtrans(Trans(grid, T, option::type("local")), sp, nb_fields);
-        std::vector<std::string> fp64{"auto", "builtin-kernel", "generic", "eckit_linalg"};
+        std::vector<std::string> fp64{"auto", "builtin-kernel"};
         std::vector<std::string> fp32{"auto", "builtin-kernel"};
         if (ATLAS_HAVE_BLAS) {
             fp64.emplace_back("blas");
@@ -533,6 +533,9 @@ CASE("mp Legendre matrix multiplications: kernel, BLAS GEMM, or eckit dense back
             auto gp = invtrans(Trans(grid, T, mp("fp32") | util::Config("matrix_multiply", mm)), sp, nb_fields);
             EXPECT(max_relative_difference(gp, ref) < fp32_tolerance);
         }
+    }
+    for (const std::string mm : {"generic", "lapack"}) {  // eckit dense backends (as "local")
+        EXPECT_THROWS(Trans(grid, T, mp("fp64") | util::Config("matrix_multiply", mm)));
     }
 }
 

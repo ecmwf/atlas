@@ -202,7 +202,6 @@ CASE("mp dirtrans: fields held separately, as interleaved fields; matrix multipl
     if (ATLAS_HAVE_BLAS) {
         multiplications.emplace_back("blas");
     }
-    multiplications.emplace_back("generic");  // eckit dense backend (fp64)
 
     // u, v of each pair then scalars, from the inverse transform
     Trans reference(Grid("O32"), T, mp("fp64"));

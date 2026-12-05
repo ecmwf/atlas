@@ -17,7 +17,6 @@
 #include "atlas/array.h"
 #include "atlas/functionspace/Spectral.h"
 #include "atlas/grid/Grid.h"
-#include "atlas/linalg/dense/Backend.h"
 #include "atlas/trans/detail/TransImpl.h"
 
 //-----------------------------------------------------------------------------
@@ -60,10 +59,10 @@ int fourier_truncation(const int truncation,  // truncation
 ///   vorticity/divergence to U/V is spectral, in fp64; input and output arrays are fp64
 ///   (converted on the fly); unstructured grids are always transformed in fp64
 /// - "matrix_multiply": the Legendre matrix multiplications
-///   - "auto" (default): the built-in kernel for few fields (up to 4 with AVX2/FMA, otherwise 1), BLAS GEMM beyond
+///   - "auto" (default): the built-in kernel for few fields (up to 8 with AVX2/FMA, in 8-row blocks, otherwise 1),
+///     BLAS GEMM beyond; without BLAS, the built-in kernel
 ///   - "builtin-kernel": the built-in kernel (memory-bound products of few rows: faster than GEMM)
 ///   - "blas": BLAS GEMM (dgemm/sgemm), requires atlas with BLAS
-///   - an eckit dense backend ("lapack", "eigen", "mkl", "generic", ...): its GEMM, fp64 only
 /// - "polar_cutoff": polar latitudes skipped, per zonal wavenumber, where its Legendre polynomials are all below a
 ///   threshold: "auto" (default, see cut_negligible_latitudes), "off", or the threshold (a number >= 0, 0 as "off")
 /// - "pole_winds": winds on pole rows, "analytical" (default, the limit at the pole) or "shifted" (the division at
@@ -420,10 +419,8 @@ private:
     {
         automatic,       // built-in kernel for few rows, BLAS GEMM otherwise
         builtin_kernel,  // built-in kernel
-        blas,            // BLAS GEMM
-        dense            // GEMM of the eckit dense backend linalg_backend_ (fp64)
+        blas             // BLAS GEMM
     } matrix_multiply_;
-    std::string linalg_backend_;  // eckit dense backend, also of the (fp64) DFT where there is no FFT
     std::string fft_backend_;
     int warning_ = 0;
 
