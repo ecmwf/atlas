@@ -18,6 +18,7 @@
 #include "atlas/functionspace/Spectral.h"
 #include "atlas/grid/Grid.h"
 #include "atlas/trans/detail/TransImpl.h"
+#include "atlas/trans/mp/LegendreOnTheFlyMP.h"
 
 //-----------------------------------------------------------------------------
 // Forward declarations
@@ -70,6 +71,14 @@ int fourier_truncation(const int truncation,  // truncation
 /// - "fft": "FFTW" (default) or "pocketfft"
 /// - "precompute": unstructured grids, polynomials of all points precomputed (default false)
 /// - "write_legendre", "export_legendre", "write_fft", "warning": as "local"
+/// - "legendre" (sandbox): "table" (default) or "on-the-fly": the polynomials generated per zonal wavenumber as they
+///   are multiplied, instead of tables (see LegendreOnTheFly): fused with the products in registers, rows in blocks
+///   of ATLAS_TRANS_MP_OTF_BLOCK (default 4) by 4 ATLAS_TRANS_MP_OTF_NV latitudes (default 4 with AVX2, otherwise 4
+///   for one row, 2 for more); with BLAS, from ATLAS_TRANS_MP_OTF_BLAS rows (default 16: AMD Rome, T1279, fused as
+///   fast as BLAS; half as many if BLAS multiplies in fp32) in tiles of ATLAS_TRANS_MP_OTF_TILE latitudes (default
+///   32) multiplied by BLAS GEMM
+/// - "legendre_tables" (sandbox): tables computed by "recurrence" (default, the recurrence of LegendreOnTheFly: more
+///   accurate, and faster) or "belousov" (compute_legendre_polynomials)
 ///
 /// Direct transforms (Gaussian quadrature, with the Legendre tables and products of the inverse transforms):
 /// - "dirtrans_accumulation": precision fp32, "fp64" (default: the products of the fp32 polynomials accumulated in
@@ -298,6 +307,10 @@ private:
     template <typename Value>
     void cut_negligible_latitudes(const Value* sym, const Value* asym, const double cutoff);
 
+    // on-the-fly Legendre polynomials (sandbox)
+    void otf_cut_negligible_latitudes(const double cutoff, const double u);
+    bool otf_blas(const int nrows, const bool fp32) const;
+
     template <typename Value>
     const Value* legendre_sym() const;
 
@@ -403,6 +416,15 @@ private:
     double* fourier_{nullptr};
     std::vector<size_t> legendre_sym_begin_;
     std::vector<size_t> legendre_asym_begin_;
+
+    bool legendre_tables_recurrence_{true};  // tables computed by the recurrence of LegendreOnTheFly (or Belousov's)
+
+    // on-the-fly Legendre polynomials (sandbox)
+    bool legendre_otf_{false};
+    std::unique_ptr<LegendreOnTheFly> otf_;
+    LegendreOnTheFly::Blocking otf_blocking_;  // fused products
+    int otf_blas_rows_{16};                    // the fewest rows multiplied by BLAS in fp64 (if available)
+    int otf_tile_{32};                         // latitudes per tile (BLAS)
 
     Cache cache_;
     Cache export_legendre_;
