@@ -621,6 +621,9 @@ trans/mp/TransMP.h
 trans/mp/TransMP.cc
 trans/mp/LegendrePolynomialsMP.h
 trans/mp/LegendrePolynomialsMP.cc
+trans/mp/LegendreOnTheFlyMP.h
+trans/mp/LegendreOnTheFlyMP.cc
+trans/mp/VectorsMP.h
 trans/mp/LegendreCacheCreatorMP.h
 trans/mp/LegendreCacheCreatorMP.cc
 trans/detail/TransFactory.h

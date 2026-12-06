@@ -28,6 +28,7 @@
 #include <iomanip>
 #include <random>
 #include <sstream>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -194,12 +195,16 @@ int Tool::execute(const Args& args) {
 
     auto start = clock_type::now();
     trans::Cache cache;
-    ATLAS_TRACE_SCOPE("Legendre cache") {
-        cache = trans::LegendreCacheCreator(global, T, config).create();
+    // (on the fly, sandbox: no tables, so no cache of them)
+    const char* legendre = std::getenv("ATLAS_TRANS_MP_LEGENDRE");
+    if (legendre == nullptr || std::string(legendre) != "on-the-fly") {
+        ATLAS_TRACE_SCOPE("Legendre cache") {
+            cache = trans::LegendreCacheCreator(global, T, config).create();
+        }
     }
     const double cache_s = seconds_since(start);
-    Log::info() << "Legendre cache: " << cache_s << " s, " << eckit::Bytes(double(cache.legendre().size()))
-                << std::endl;
+    Log::info() << "Legendre cache: " << cache_s << " s, "
+                << eckit::Bytes(double(cache ? cache.legendre().size() : 0)) << std::endl;
 
     start = clock_type::now();
     trans::Trans trans;

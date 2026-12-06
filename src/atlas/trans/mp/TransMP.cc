@@ -42,7 +42,9 @@
 #include "atlas/trans/VorDivToUV.h"
 #include "atlas/trans/detail/TransFactory.h"
 #include "atlas/trans/local/VorDivToUVLocal.h"
+#include "atlas/trans/mp/LegendreOnTheFlyMP.h"
 #include "atlas/trans/mp/LegendrePolynomialsMP.h"
+#include "atlas/trans/mp/VectorsMP.h"
 #include "atlas/util/Constants.h"
 #include "atlas/util/Earth.h"
 
@@ -51,7 +53,7 @@
 #include "fftw3.h"
 #endif
 
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#if ATLAS_TRANS_MP_VECTORS && defined(__x86_64__)
 #include <immintrin.h>
 #endif
 
@@ -428,26 +430,9 @@ void legendre_kernel_generic(const Value* A, const Value* B, Value* C, int m, si
     }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-// 32-byte vectors (GCC/Clang vector extensions: two SSE2 registers on baseline x86-64, AVX2 in the instantiation
-// compiled for it, two NEON registers on arm64), explicit rather than auto-vectorised: gcc -O2 leaves the loops above
-// largely scalar (half the bandwidth on x86), -O3 vectorises them across the wrong loop (a quarter)
-template <typename Value>
-struct VectorOf;  // (gcc ignores vector_size on a dependent type: one specialisation per type)
-template <>
-struct VectorOf<double> {
-    typedef double type __attribute__((vector_size(32)));
-};
-template <>
-struct VectorOf<float> {
-    typedef float type __attribute__((vector_size(32)));
-};
-
-#if defined(__clang__)
-#define ATLAS_TRANS_MP_UNROLL _Pragma("unroll")
-#else
-#define ATLAS_TRANS_MP_UNROLL _Pragma("GCC unroll 16")
-#endif
+#if ATLAS_TRANS_MP_VECTORS
+// explicitly vectorised kernels (see VectorsMP.h), rather than auto-vectorised: gcc -O2 leaves the loops above largely
+// scalar (half the bandwidth on x86), -O3 vectorises them across the wrong loop (a quarter)
 
 // R rows of A (leading dimension ld) by NC columns of B per pass over k: each polynomial is loaded once for all rows,
 // into R x NC vector accumulators; the next NC columns are prefetched, as columns are short streams (k values) the
@@ -520,7 +505,6 @@ inline __attribute__((always_inline)) void legendre_kernel_rows(const Value* A, 
         }
     }
 }
-#undef ATLAS_TRANS_MP_UNROLL
 
 // the default instantiation: baseline instruction set (x86-64: SSE2, 16 registers: 4 columns), or arm64 (NEON)
 template <int R, typename Value>
@@ -544,17 +528,13 @@ __attribute__((target("avx2,fma"))) void legendre_kernel_avx2(const Value* A, co
     legendre_kernel_rows<R, (R <= 2 ? 8 : R <= 4 ? 2 : 1)>(A, B, C, k, n, At, ld);
 }
 
-bool cpu_has_avx2_fma() {
-    static const bool has = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
-    return has;
-}
 #endif
 #endif
 
 // the most rows (2 per field) for which the kernel is as fast as GEMM or faster, at the resolutions in use (up to
 // T1279; AVX2: two 8-row blocks)
 int legendre_kernel_rows_max() {
-#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
+#if ATLAS_TRANS_MP_VECTORS && defined(__x86_64__)
     if (cpu_has_avx2_fma()) {
         return 16;
     }
@@ -568,7 +548,7 @@ int legendre_kernel_rows_max() {
 // 8 with AVX2/FMA, otherwise a single field: one or two rows), other numbers of rows the generic one
 template <typename Value>
 void legendre_kernel(const Value* A, const Value* B, Value* C, int m, size_t k, int n, Value* At) {
-#if defined(__GNUC__) || defined(__clang__)
+#if ATLAS_TRANS_MP_VECTORS
 #if defined(__x86_64__)
     if (cpu_has_avx2_fma()) {
         // more than 8 rows in blocks of 8 (each a pass over B), the remaining rows in one block
@@ -636,9 +616,7 @@ void legendre_kernel_t_generic(const Acc* A, const Value* B, Acc* C, int m, size
     }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-typedef float Float4 __attribute__((vector_size(16)));  // fp32 polynomials of one fp64 vector (32 bytes)
-
+#if ATLAS_TRANS_MP_VECTORS
 // W values of the polynomials as a vector of Acc (converted from fp32 to fp64 if the table is fp32); written through
 // a reference (a 32-byte vector returned changes the ABI without AVX)
 template <typename Value, typename Acc>
@@ -655,11 +633,6 @@ inline __attribute__((always_inline)) void load_as(const Value* p, typename Vect
     }
 }
 
-#if defined(__clang__)
-#define ATLAS_TRANS_MP_UNROLL _Pragma("unroll")
-#else
-#define ATLAS_TRANS_MP_UNROLL _Pragma("GCC unroll 16")
-#endif
 
 // Per tile of J latitudes (J contiguous streams of polynomials, as the inverse kernel's columns, the next tile
 // prefetched), the R x J values of A (leading dimension ld) held, and per block of NLV vectors along the polynomials:
@@ -741,7 +714,6 @@ inline __attribute__((always_inline)) void legendre_kernel_t_rows(const Acc* A, 
         }
     }
 }
-#undef ATLAS_TRANS_MP_UNROLL
 
 template <int R, typename Value, typename Acc>
 void legendre_kernel_t_default(const Acc* A, const Value* B, Acc* C, size_t k, int n, Acc* Ct) {
@@ -752,11 +724,6 @@ void legendre_kernel_t_default(const Acc* A, const Value* B, Acc* C, size_t k, i
 // fp32 polynomials and fp64 sums: as legendre_kernel_t_rows, with intrinsics, as gcc lowers the vector extensions'
 // conversion (__builtin_convertvector, 4 x fp32 to 4 x fp64) to 128-bit halves and inserts instead of one vcvtps2pd:
 // with few rows, slower than fp64 itself (AMD Rome, T1279, one field: 1.7 s against 0.56 s)
-#if defined(__clang__)
-#define ATLAS_TRANS_MP_UNROLL _Pragma("unroll")
-#else
-#define ATLAS_TRANS_MP_UNROLL _Pragma("GCC unroll 16")
-#endif
 template <int R, int NLV, int Jt>
 __attribute__((target("avx2,fma"))) inline __attribute__((always_inline)) void legendre_kernel_t_mixed_pass(
     const double* A, const float* B, size_t k, int j0, double* Ct, int ld) {
@@ -811,7 +778,6 @@ __attribute__((target("avx2,fma"))) inline __attribute__((always_inline)) void l
         }
     }
 }
-#undef ATLAS_TRANS_MP_UNROLL
 
 template <int R>
 __attribute__((target("avx2,fma"))) void legendre_kernel_t_avx2_mixed(const double* A, const float* B, double* C,
@@ -849,7 +815,7 @@ __attribute__((target("avx2,fma"))) void legendre_kernel_t_avx2(const Acc* A, co
 // C = A B^T (see above), dispatched as legendre_kernel: the explicitly vectorised kernel for the rows it has
 template <typename Value, typename Acc>
 void legendre_kernel_t(const Acc* A, const Value* B, Acc* C, int m, size_t k, int n, Acc* Ct) {
-#if defined(__GNUC__) || defined(__clang__)
+#if ATLAS_TRANS_MP_VECTORS
 #if defined(__x86_64__)
     if (cpu_has_avx2_fma()) {
         // more than 8 rows in blocks of 8 (each a pass over B), the remaining rows in one block
@@ -909,6 +875,48 @@ void blas_gemm_t(const float* A, const float* B, float* C, int m, size_t k, int 
     const int lda     = std::max(m, 1);
     const int ldb     = std::max(ik, 1);
     sgemm_(&transa, &transb, &m, &ik, &n, &alpha, A, &lda, B, &ldb, &beta, C, &lda);
+}
+#endif
+
+#if ATLAS_HAVE_BLAS
+// C (m x n) = A (m x k) B, B^T given (n x k, leading dimension ldb), column-major
+void blas_gemm_bt(const double* A, const double* Bt, double* C, int m, size_t k, int n, size_t ldb) {
+    const char transa  = 'N';
+    const char transb  = 'T';
+    const double alpha = 1;
+    const double beta  = 0;
+    const int ik       = int(k);
+    const int ildb     = int(std::max<size_t>(ldb, 1));
+    dgemm_(&transa, &transb, &m, &n, &ik, &alpha, A, &m, Bt, &ildb, &beta, C, &m);
+}
+
+void blas_gemm_bt(const float* A, const float* Bt, float* C, int m, size_t k, int n, size_t ldb) {
+    const char transa = 'N';
+    const char transb = 'T';
+    const float alpha = 1;
+    const float beta  = 0;
+    const int ik      = int(k);
+    const int ildb    = int(std::max<size_t>(ldb, 1));
+    sgemm_(&transa, &transb, &m, &n, &ik, &alpha, A, &m, Bt, &ildb, &beta, C, &m);
+}
+
+// C (m x k) = A (m x n) B^T (+ C if accumulate), B^T given (n x k, leading dimension ldb), column-major
+void blas_gemm_nn(const double* A, const double* Bt, double* C, int m, size_t k, int n, size_t ldb, bool accumulate) {
+    const char trans   = 'N';
+    const double alpha = 1;
+    const double beta  = accumulate ? 1 : 0;
+    const int ik       = int(k);
+    const int ildb     = int(std::max<size_t>(ldb, 1));
+    dgemm_(&trans, &trans, &m, &ik, &n, &alpha, A, &m, Bt, &ildb, &beta, C, &m);
+}
+
+void blas_gemm_nn(const float* A, const float* Bt, float* C, int m, size_t k, int n, size_t ldb, bool accumulate) {
+    const char trans  = 'N';
+    const float alpha = 1;
+    const float beta  = accumulate ? 1 : 0;
+    const int ik      = int(k);
+    const int ildb    = int(std::max<size_t>(ldb, 1));
+    sgemm_(&trans, &trans, &m, &ik, &n, &alpha, A, &m, Bt, &ildb, &beta, C, &m);
 }
 #endif
 
@@ -1029,6 +1037,35 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
         if (matrix_multiply_ == MatrixMultiply::blas && not ATLAS_HAVE_BLAS) {
             ATLAS_THROW_EXCEPTION("TransMP: matrix_multiply \"blas\" requires atlas with BLAS");
         }
+    }
+
+    {
+        // (sandbox: the environment sets the defaults, to run tests and benchmarks)
+        auto option = [&config](const std::string& key, const char* env, const std::string& value) {
+            const char* e = std::getenv(env);
+            return config.getString(key, e != nullptr ? e : value);
+        };
+        auto number = [](const char* env, int value) {
+            const char* e = std::getenv(env);
+            return e != nullptr ? std::atoi(e) : value;
+        };
+        const auto legendre = option("legendre", "ATLAS_TRANS_MP_LEGENDRE", "table");
+        if (legendre != "table" && legendre != "on-the-fly") {
+            ATLAS_THROW_EXCEPTION("TransMP: legendre \"" << legendre << "\" not supported: table or on-the-fly");
+        }
+        const auto tables = option("legendre_tables", "ATLAS_TRANS_MP_LEGENDRE_TABLES", "recurrence");
+        if (tables != "recurrence" && tables != "belousov") {
+            ATLAS_THROW_EXCEPTION("TransMP: legendre_tables \"" << tables
+                                                                << "\" not supported: recurrence or belousov");
+        }
+        legendre_tables_recurrence_ = tables == "recurrence";
+        // (Legendre caches are of tables)
+        legendre_otf_ = legendre == "on-the-fly" && not TransParameters(config).export_legendre() &&
+                        TransParameters(config).write_legendre().empty();
+        otf_blas_rows_      = number("ATLAS_TRANS_MP_OTF_BLAS", otf_blas_rows_);
+        otf_tile_           = std::max(1, number("ATLAS_TRANS_MP_OTF_TILE", otf_tile_));
+        otf_blocking_.rows  = number("ATLAS_TRANS_MP_OTF_BLOCK", otf_blocking_.rows);
+        otf_blocking_.nv    = number("ATLAS_TRANS_MP_OTF_NV", otf_blocking_.nv);
     }
 
     if (mpi::size() > 1) {
@@ -1234,7 +1271,8 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
         }
         Log::debug() << " - fft: " << fft_backend_ << '\n'
                      << " - matrix_multiply: " << TransParameters{config}.matrix_multiply() << '\n'
-                     << " - legendre_cache: " << std::boolalpha << bool(legendre_cache_) << std::endl;
+                     << " - legendre_cache: " << std::boolalpha << bool(legendre_cache_) << '\n'
+                     << " - legendre: " << (legendre_otf_ ? "on-the-fly" : "table") << std::endl;
 
 
         // precomputations for Legendre polynomials:
@@ -1258,7 +1296,14 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
             const std::string file_path = TransParameters(config).write_legendre();
             const bool export_legendre  = TransParameters(config).export_legendre();
 
-            if (legendre_cache_) {
+            if (legendre_otf_) {
+                ATLAS_TRACE("Legendre on-the-fly precomputations");
+                otf_ = std::make_unique<LegendreOnTheFly>(truncation_ + 1, nlatsLeg_, lats.data(), otf_blocking_);
+                Log::debug() << "TransMP: Legendre on-the-fly, fused (blocks of " << otf_blocking_.rows
+                             << " rows), BLAS from " << otf_blas_rows_ << " rows (tiles of " << otf_tile_
+                             << " latitudes), coefficients " << eckit::Bytes(double(otf_->footprint())) << std::endl;
+            }
+            else if (legendre_cache_) {
                 const bool fp32 = precision_ == Precision::fp32;
                 ATLAS_ASSERT_MSG(legendre_cachesize_ == (fp32 ? sizeof(float) : sizeof(double)) * size,
                                  "TransMP: Legendre cache does not match grid/truncation/precision");
@@ -1298,8 +1343,18 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
                     }
 
                     ATLAS_TRACE_SCOPE("Legendre precomputations (structured)") {
-                        compute_legendre_polynomials(truncation_ + 1, nlatsLeg_, lats.data(), sym, asym,
-                                                     legendre_sym_begin_.data(), legendre_asym_begin_.data());
+                        if (legendre_tables_recurrence_) {
+                            // by the on-the-fly recurrence (see LegendreOnTheFly: more accurate, and faster)
+                            const LegendreOnTheFly recurrence(truncation_ + 1, nlatsLeg_, lats.data(), {});
+                            for (int jm = 0; jm <= truncation_ + 1; jm++) {
+                                recurrence.columns(jm, 0, nlatsLeg_, sym + legendre_sym_begin_[jm],
+                                                   asym + legendre_asym_begin_[jm]);
+                            }
+                        }
+                        else {
+                            compute_legendre_polynomials(truncation_ + 1, nlatsLeg_, lats.data(), sym, asym,
+                                                         legendre_sym_begin_.data(), legendre_asym_begin_.data());
+                        }
 
                         // padding (aligning each zonal wavenumber's block) zero, so that caches are reproducible
                         auto zero_padding = [&](Value* leg, const std::vector<size_t>& begin, bool symmetric) {
@@ -1330,7 +1385,12 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
                 }
             }
 
-            if (precision_ == Precision::fp32) {
+            if (legendre_otf_) {
+                const double u = precision_ == Precision::fp32 ? std::numeric_limits<float>::epsilon() / 2.
+                                                               : std::numeric_limits<double>::epsilon() / 2.;
+                otf_cut_negligible_latitudes(TransParameters(config).polar_cutoff(), u);
+            }
+            else if (precision_ == Precision::fp32) {
                 cut_negligible_latitudes(legendre_sym_fp32_, legendre_asym_fp32_,
                                          TransParameters(config).polar_cutoff());
             }
@@ -1879,6 +1939,51 @@ void TransMP::cut_negligible_latitudes(const Value* sym, const Value* asym, cons
 
 // --------------------------------------------------------------------------------------------------------------------
 
+// as cut_negligible_latitudes, on the fly: the first non-negligible latitude per m found by bisection (the
+// polynomials of m grow away from the pole, up to the first non-negligible latitude)
+void TransMP::otf_cut_negligible_latitudes(const double cutoff, const double u) {
+    if (cutoff == 0.) {
+        return;
+    }
+    ATLAS_TRACE("Legendre negligible latitudes (on-the-fly)");
+    const double noise = 10. * (truncation_ + 1) * std::numeric_limits<double>::epsilon() / 2.;
+    std::vector<double> sym(num_n(truncation_ + 1, 0, true));
+    std::vector<double> asym(num_n(truncation_ + 1, 0, false));
+    for (int jm = 0; jm <= truncation_; jm++) {
+        const size_t nsym      = num_n(truncation_ + 1, jm, true);
+        const size_t nasym     = num_n(truncation_ + 1, jm, false);
+        const double threshold = cutoff > 0. ? cutoff : std::max(noise, u / double(nsym + nasym));
+        auto negligible        = [&](idx_t jlat) {
+            otf_->columns(jm, int(jlat), 1, sym.data(), asym.data());
+            auto below = [threshold](const double* p, size_t n) {
+                return std::all_of(p, p + n, [threshold](double x) { return std::abs(x) < threshold; });
+            };
+            return below(sym.data(), nsym) && below(asym.data(), nasym);
+        };
+        idx_t lo = nlat0_[jm];
+        idx_t hi = nlatsLegReduced_;
+        while (lo < hi) {
+            const idx_t mid = lo + (hi - lo) / 2;
+            if (negligible(mid)) {
+                lo = mid + 1;
+            }
+            else {
+                hi = mid;
+            }
+        }
+        nlat0_[jm] = lo;
+    }
+}
+
+// the Legendre products on the fly multiplied by BLAS (in tiles of latitudes), rather than fused (fp64 products): from
+// otf_blas_rows_ rows if BLAS multiplies in fp64, half as many in fp32 (twice the rate; AMD Rome, T1279: BLAS 1.1x
+// fused at 8 and 12 rows)
+bool TransMP::otf_blas(const int nrows, const bool fp32) const {
+    return ATLAS_HAVE_BLAS && nrows >= (fp32 ? otf_blas_rows_ / 2 : otf_blas_rows_);
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
 // Inverse Legendre transform, per zonal wavenumber m: the Fourier coefficients at the latitudes of one hemisphere are
 // the product of the spectral coefficients with the Legendre polynomials. These are split in their parts symmetric
 // and antisymmetric about the equator (even and odd n - m), so that both hemispheres follow from one product each:
@@ -1980,8 +2085,37 @@ void TransMP::invtrans_legendre(const int nlats, const std::vector<SpectralField
 #endif
     };
 
+    // on the fly: the polynomials generated as multiplied, fused (few rows), or in tiles of latitudes multiplied by
+    // BLAS (many rows)
+    const bool otf_blas = legendre_otf_ && this->otf_blas(int(nrows_max), std::is_same_v<Value, float>);
+    const int tile      = otf_tile_;
+    const size_t ldt    = size_t(tile + 15) / 16 * 16;
+    PooledBuffer<Value> tile_sym(otf_blas ? ldt * nsym_m(0) : 0);
+    PooledBuffer<Value> tile_asym(otf_blas ? ldt * nasym_m(0) : 0);
+    PooledBuffer<double> otf_work(legendre_otf_ && not otf_blas ? otf_->workspace_size(int(nrows_max)) : 0);
+
     for (int jm = 0; jm <= truncation_; jm++) {
-        if (const int n = nlats_m(jm); n > 0) {
+        if (const int n = nlats_m(jm); n > 0 && legendre_otf_) {
+            split(jm, spectra_sym.data(), spectra_asym.data());
+            const int nrows = nrows_m(jm);
+            if (not otf_blas) {
+                otf_->multiply(jm, nlat0_[jm], n, nrows, spectra_sym.data(), spectra_asym.data(), fourier_sym.data(),
+                               fourier_asym.data(), otf_work.data());
+            }
+#if ATLAS_HAVE_BLAS
+            else {
+                for (int c0 = 0; c0 < n; c0 += tile) {
+                    const int nb = std::min(tile, n - c0);
+                    otf_->tile(jm, nlat0_[jm] + c0, nb, ldt, tile_sym.data(), tile_asym.data());
+                    blas_gemm_bt(spectra_sym.data(), tile_sym.data(), fourier_sym.data() + size_t(nrows) * size_t(c0),
+                                 nrows, nsym_m(jm), nb, ldt);
+                    blas_gemm_bt(spectra_asym.data(), tile_asym.data(),
+                                 fourier_asym.data() + size_t(nrows) * size_t(c0), nrows, nasym_m(jm), nb, ldt);
+                }
+            }
+#endif
+        }
+        else if (n > 0) {
             split(jm, spectra_sym.data(), spectra_asym.data());
 
             // Fourier coefficients (rows) at latitudes (columns), from the spectra (rows) at total wavenumbers
@@ -2824,7 +2958,16 @@ void TransMP::dirtrans_legendre(const int nlats, const Acc scl_fourier[],
     PooledBuffer<Acc> spectra_transposed(kernel ? nrows_max * nsym_m(0) : 0);
     // the polynomials converted (BLAS from an fp32 table, fp64 accumulation)
     const bool convert = not kernel && not std::is_same_v<Value, Acc>;
-    PooledBuffer<Acc> polynomials(convert ? nsym_m(0) * size_t(nlats_max) : 0);
+    PooledBuffer<Acc> polynomials(convert && not legendre_otf_ ? nsym_m(0) * size_t(nlats_max) : 0);
+
+    // on the fly: the polynomials generated as multiplied, fused (few rows), or in tiles of latitudes (in Acc)
+    // multiplied by BLAS, accumulated over tiles (many rows)
+    const bool otf_blas = legendre_otf_ && this->otf_blas(int(nrows_max), std::is_same_v<Acc, float>);
+    const int tile      = otf_tile_;
+    const size_t ldt    = size_t(tile + 15) / 16 * 16;
+    PooledBuffer<Acc> tile_sym(otf_blas ? ldt * nsym_m(0) : 0);
+    PooledBuffer<Acc> tile_asym(otf_blas ? ldt * nasym_m(0) : 0);
+    PooledBuffer<double> otf_work(legendre_otf_ && not otf_blas ? otf_->workspace_size(int(nrows_max)) : 0);
 
     auto legendre_gemm_t = [&](const Acc* A, const Value* B, Acc* C, int m, size_t k, int n) {
         if (kernel) {
@@ -2843,7 +2986,28 @@ void TransMP::dirtrans_legendre(const int nlats, const Acc scl_fourier[],
     };
 
     for (int jm = 0; jm <= truncation_; jm++) {
-        if (const int n = nlats_m(jm); n > 0) {
+        if (const int n = nlats_m(jm); n > 0 && legendre_otf_) {
+            combine(jm, fourier_sym.data(), fourier_asym.data());
+            const int nrows = nrows_m(jm);
+            if (not otf_blas) {
+                otf_->multiply_transposed(jm, nlat0_[jm], n, nrows, fourier_sym.data(), fourier_asym.data(),
+                                          spectra_sym.data(), spectra_asym.data(), otf_work.data());
+            }
+#if ATLAS_HAVE_BLAS
+            else {
+                for (int c0 = 0; c0 < n; c0 += tile) {
+                    const int nb = std::min(tile, n - c0);
+                    otf_->tile(jm, nlat0_[jm] + c0, nb, ldt, tile_sym.data(), tile_asym.data());
+                    blas_gemm_nn(fourier_sym.data() + size_t(nrows) * size_t(c0), tile_sym.data(), spectra_sym.data(),
+                                 nrows, nsym_m(jm), nb, ldt, c0 > 0);
+                    blas_gemm_nn(fourier_asym.data() + size_t(nrows) * size_t(c0), tile_asym.data(),
+                                 spectra_asym.data(), nrows, nasym_m(jm), nb, ldt, c0 > 0);
+                }
+            }
+#endif
+            scatter(jm, spectra_sym.data(), spectra_asym.data());
+        }
+        else if (n > 0) {
             combine(jm, fourier_sym.data(), fourier_asym.data());
             legendre_gemm_t(fourier_sym.data(), legendre_sym<Value>() + polynomials_sym(jm), spectra_sym.data(),
                             nrows_m(jm), nsym_m(jm), n);
@@ -3157,6 +3321,11 @@ void TransMP::dirtrans_least_squares(const int nb_scalar_fields, const int nb_vo
     {
         StructuredGrid g(grid_);
         const int nlats = int(g.ny());
+        // on the fly: the polynomials of (m, L), generated once for its n
+        std::vector<double> otf_sym(legendre_otf_ ? num_n(truncation_ + 1, 0, true) : 0);
+        std::vector<double> otf_asym(legendre_otf_ ? num_n(truncation_ + 1, 0, false) : 0);
+        int otf_m = -1;
+        int otf_L = -1;
         auto table      = [this](int jm, bool symmetric) {
             return precision_ == Precision::fp32
                        ? static_cast<const void*>((symmetric ? legendre_sym_fp32_ : legendre_asym_fp32_) +
@@ -3167,6 +3336,14 @@ void TransMP::dirtrans_least_squares(const int nb_scalar_fields, const int nb_vo
         auto polynomial = [&](int jm, int jn, int L) {  // P_n^m at Legendre latitude L (tables: descending n)
             const bool symmetric = (jn - jm) % 2 == 0;
             const size_t nn      = num_n(truncation_ + 1, jm, symmetric);
+            if (legendre_otf_) {
+                if (jm != otf_m || L != otf_L) {
+                    otf_->columns(jm, L, 1, otf_sym.data(), otf_asym.data());
+                    otf_m = jm;
+                    otf_L = L;
+                }
+                return (symmetric ? otf_sym : otf_asym)[size_t((truncation_ + 1 - jn) / 2)];
+            }
             const size_t i       = size_t(L) * nn + size_t((truncation_ + 1 - jn) / 2);
             const void* t        = table(jm, symmetric);
             return precision_ == Precision::fp32 ? double(static_cast<const float*>(t)[i])
