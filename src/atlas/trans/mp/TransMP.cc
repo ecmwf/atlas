@@ -44,7 +44,8 @@
 #include "atlas/trans/local/VorDivToUVLocal.h"
 #include "atlas/trans/mp/LegendreOnTheFlyMP.h"
 #include "atlas/trans/mp/LegendrePolynomialsMP.h"
-#include "atlas/trans/mp/VectorsMP.h"
+#include "atlas/trans/mp/LegendreProductsMP.h"
+#include "atlas/trans/mp/SimdMP.h"
 #include "atlas/util/Constants.h"
 #include "atlas/util/Earth.h"
 
@@ -53,9 +54,6 @@
 #include "fftw3.h"
 #endif
 
-#if ATLAS_TRANS_MP_VECTORS && defined(__x86_64__)
-#include <immintrin.h>
-#endif
 
 // move latitudes at the poles to the following latitude:
 // (otherwise we would divide by zero when computing u,v from U,V)
@@ -381,478 +379,6 @@ void blas_gemm(const float* A, const float* B, float* C, int m, size_t k, int n)
 }
 #endif
 
-// (legendre_kernel for any number of rows, and without vector extensions)
-// - A is transposed (to At, m x k scratch) so that both operands of each dot product are contiguous
-// - two columns of B are streamed per pass over At, for more independent memory streams
-// - dot products accumulate in independent lanes (64 bytes of partial sums), which compilers vectorise without
-//   reassociating floating-point sums (so results do not depend on compiler flags)
-template <typename Value>
-void legendre_kernel_generic(const Value* A, const Value* B, Value* C, int m, size_t k, int n, Value* At) {
-    for (int r = 0; r < m; ++r) {
-        for (size_t l = 0; l < k; ++l) {
-            At[l + k * size_t(r)] = A[size_t(r) + size_t(m) * l];
-        }
-    }
-
-    static constexpr size_t lanes = 64 / sizeof(Value);
-    auto dot2                     = [k](const Value* a, const Value* b0, const Value* b1, Value& c0, Value& c1) {
-        Value s0[lanes] = {};
-        Value s1[lanes] = {};
-        size_t l        = 0;
-        for (; l + lanes <= k; l += lanes) {
-            for (size_t v = 0; v < lanes; ++v) {
-                s0[v] += a[l + v] * b0[l + v];
-                s1[v] += a[l + v] * b1[l + v];
-            }
-        }
-        Value t0 = 0;
-        Value t1 = 0;
-        for (size_t v = 0; v < lanes; ++v) {
-            t0 += s0[v];
-            t1 += s1[v];
-        }
-        for (; l < k; ++l) {
-            t0 += a[l] * b0[l];
-            t1 += a[l] * b1[l];
-        }
-        c0 = t0;
-        c1 = t1;
-    };
-
-    for (int j = 0; j < n; j += 2) {
-        const Value* b0 = B + k * size_t(j);
-        const bool pair = j + 1 < n;
-        for (int r = 0; r < m; ++r) {
-            Value c1;
-            dot2(At + k * size_t(r), b0, pair ? b0 + k : b0, C[size_t(r) + size_t(m) * size_t(j)],
-                 pair ? C[size_t(r) + size_t(m) * size_t(j + 1)] : c1);
-        }
-    }
-}
-
-#if ATLAS_TRANS_MP_VECTORS
-// explicitly vectorised kernels (see VectorsMP.h), rather than auto-vectorised: gcc -O2 leaves the loops above largely
-// scalar (half the bandwidth on x86), -O3 vectorises them across the wrong loop (a quarter)
-
-// R rows of A (leading dimension ld) by NC columns of B per pass over k: each polynomial is loaded once for all rows,
-// into R x NC vector accumulators; the next NC columns are prefetched, as columns are short streams (k values) the
-// hardware prefetchers barely pick up. Always inlined: compiled for the instruction set of its caller (see below)
-template <int R, int NC, typename Value>
-inline __attribute__((always_inline)) void legendre_kernel_rows(const Value* A, const Value* B, Value* C,
-                                                                          size_t k, int n, Value* At, int ld = R) {
-    using V         = typename VectorOf<Value>::type;
-    constexpr int W = int(sizeof(V) / sizeof(Value));
-    auto load        = [](const Value* p) {
-        V v;
-        std::memcpy(&v, p, sizeof(V));
-        return v;
-    };
-    for (int r = 0; r < R; ++r) {
-        for (size_t l = 0; l < k; ++l) {
-            At[l + k * size_t(r)] = A[size_t(r) + size_t(ld) * l];
-        }
-    }
-    int j = 0;
-    for (; j + NC <= n; j += NC) {
-        const Value* b = B + k * size_t(j);
-        V acc[R][NC];
-        ATLAS_TRANS_MP_UNROLL
-        for (int r = 0; r < R; ++r) {
-            ATLAS_TRANS_MP_UNROLL
-            for (int c = 0; c < NC; ++c) {
-                acc[r][c] = V{};
-            }
-        }
-        size_t l = 0;
-        for (; l + W <= k; l += W) {
-            V a[R];
-            ATLAS_TRANS_MP_UNROLL
-            for (int r = 0; r < R; ++r) {
-                a[r] = load(At + k * size_t(r) + l);
-            }
-            ATLAS_TRANS_MP_UNROLL
-            for (int c = 0; c < NC; ++c) {
-                const Value* bc = b + k * size_t(c) + l;
-                __builtin_prefetch(bc + k * size_t(NC));
-                const V bv = load(bc);
-                ATLAS_TRANS_MP_UNROLL
-                for (int r = 0; r < R; ++r) {
-                    acc[r][c] += a[r] * bv;
-                }
-            }
-        }
-        for (int c = 0; c < NC; ++c) {
-            for (int r = 0; r < R; ++r) {
-                Value t = 0;
-                for (int w = 0; w < W; ++w) {
-                    t += acc[r][c][w];
-                }
-                for (size_t ll = l; ll < k; ++ll) {
-                    t += At[k * size_t(r) + ll] * b[k * size_t(c) + ll];
-                }
-                C[size_t(r) + size_t(ld) * size_t(j + c)] = t;
-            }
-        }
-    }
-    for (; j < n; ++j) {
-        const Value* b = B + k * size_t(j);
-        for (int r = 0; r < R; ++r) {
-            Value t = 0;
-            for (size_t l = 0; l < k; ++l) {
-                t += At[k * size_t(r) + l] * b[l];
-            }
-            C[size_t(r) + size_t(ld) * size_t(j)] = t;
-        }
-    }
-}
-
-// the default instantiation: baseline instruction set (x86-64: SSE2, 16 registers: 4 columns), or arm64 (NEON)
-template <int R, typename Value>
-void legendre_kernel_default(const Value* A, const Value* B, Value* C, size_t k, int n, Value* At) {
-#if defined(__x86_64__)
-    legendre_kernel_rows<R, 4>(A, B, C, k, n, At);
-#else
-    legendre_kernel_rows<R, 8>(A, B, C, k, n, At);
-#endif
-}
-
-#if defined(__x86_64__)
-// compiled for AVX2/FMA whatever the build's flags (the x86-64 baseline is SSE2), used where the CPU has them: on AMD
-// Rome (one core, T1279) 94% of the read bandwidth in fp64 for one field, 2.4x the generic kernel (SSE2: 1.5x); for
-// up to 16 rows (8 fields, in 8-row blocks) as fast as BLAS GEMM or faster (OpenBLAS, T1279: 4 rows 1.6-2.9x, 8 rows
-// 1.3-1.6x, 16 rows 1.0-1.2x; 32 rows 1.0-1.12x slower). Fewer columns per pass for more rows, the R x NC
-// accumulators within the 16 vector registers
-template <int R, typename Value>
-__attribute__((target("avx2,fma"))) void legendre_kernel_avx2(const Value* A, const Value* B, Value* C,
-                                                                        size_t k, int n, Value* At, int ld = R) {
-    legendre_kernel_rows<R, (R <= 2 ? 8 : R <= 4 ? 2 : 1)>(A, B, C, k, n, At, ld);
-}
-
-#endif
-#endif
-
-// the most rows (2 per field) for which the kernel is as fast as GEMM or faster, at the resolutions in use (up to
-// T1279; AVX2: two 8-row blocks)
-int legendre_kernel_rows_max() {
-#if ATLAS_TRANS_MP_VECTORS && defined(__x86_64__)
-    if (cpu_has_avx2_fma()) {
-        return 16;
-    }
-#endif
-    return 2;
-}
-
-// C = A B for the Legendre transform, with column-major A (m x k), B (k x n) and C (m x n), where A has few rows
-// (real and imaginary parts per field) and B, the Legendre polynomials, is large: the product is memory-bound on
-// streaming B, a shape general-purpose GEMMs are not tuned for. Few rows have an explicitly vectorised kernel (up to
-// 8 with AVX2/FMA, otherwise a single field: one or two rows), other numbers of rows the generic one
-template <typename Value>
-void legendre_kernel(const Value* A, const Value* B, Value* C, int m, size_t k, int n, Value* At) {
-#if ATLAS_TRANS_MP_VECTORS
-#if defined(__x86_64__)
-    if (cpu_has_avx2_fma()) {
-        // more than 8 rows in blocks of 8 (each a pass over B), the remaining rows in one block
-        int r0 = 0;
-        for (; m - r0 > 8; r0 += 8) {
-            legendre_kernel_avx2<8>(A + r0, B, C + r0, k, n, At, m);
-        }
-        switch (m - r0) {
-            case 1:
-                return legendre_kernel_avx2<1>(A + r0, B, C + r0, k, n, At, m);
-            case 2:
-                return legendre_kernel_avx2<2>(A + r0, B, C + r0, k, n, At, m);
-            case 3:
-                return legendre_kernel_avx2<3>(A + r0, B, C + r0, k, n, At, m);
-            case 4:
-                return legendre_kernel_avx2<4>(A + r0, B, C + r0, k, n, At, m);
-            case 5:
-                return legendre_kernel_avx2<5>(A + r0, B, C + r0, k, n, At, m);
-            case 6:
-                return legendre_kernel_avx2<6>(A + r0, B, C + r0, k, n, At, m);
-            case 7:
-                return legendre_kernel_avx2<7>(A + r0, B, C + r0, k, n, At, m);
-            case 8:
-                return legendre_kernel_avx2<8>(A + r0, B, C + r0, k, n, At, m);
-        }
-    }
-#endif
-    if (m == 2) {
-        return legendre_kernel_default<2>(A, B, C, k, n, At);
-    }
-    if (m == 1) {
-        return legendre_kernel_default<1>(A, B, C, k, n, At);
-    }
-#endif
-    legendre_kernel_generic(A, B, C, m, k, n, At);
-}
-
-// -- direct transforms (and the adjoint of the inverse ones): C = A B^T --
-//
-// The direct Legendre transform multiplies the (weighted) Fourier coefficients, rows by latitudes, by the transposed
-// Legendre polynomials: C (m x k) = A (m x n) B^T, with column-major A, B (k x n, the polynomials as for
-// legendre_kernel) and C. As the inverse product, it is memory-bound on streaming B for few rows. Products are
-// accumulated in Acc: the working precision, or fp64 from an fp32 table (fp32 polynomials, fp64 Fourier coefficients
-// and sums: the polynomials' bandwidth halved, without fp32 sums)
-
-// (any number of rows, without vector extensions) per latitude, the polynomials times each row, accumulated in Ct
-// (m x k, along the polynomials), then transposed
-template <typename Value, typename Acc>
-void legendre_kernel_t_generic(const Acc* A, const Value* B, Acc* C, int m, size_t k, int n, Acc* Ct) {
-    std::fill(Ct, Ct + size_t(m) * k, Acc(0));
-    for (int j = 0; j < n; ++j) {
-        const Value* b = B + k * size_t(j);
-        for (int r = 0; r < m; ++r) {
-            const Acc a = A[size_t(r) + size_t(m) * size_t(j)];
-            Acc* c      = Ct + k * size_t(r);
-            for (size_t l = 0; l < k; ++l) {
-                c[l] += a * static_cast<Acc>(b[l]);
-            }
-        }
-    }
-    for (int r = 0; r < m; ++r) {
-        for (size_t l = 0; l < k; ++l) {
-            C[size_t(r) + size_t(m) * l] = Ct[k * size_t(r) + l];
-        }
-    }
-}
-
-#if ATLAS_TRANS_MP_VECTORS
-// W values of the polynomials as a vector of Acc (converted from fp32 to fp64 if the table is fp32); written through
-// a reference (a 32-byte vector returned changes the ABI without AVX)
-template <typename Value, typename Acc>
-inline __attribute__((always_inline)) void load_as(const Value* p, typename VectorOf<Acc>::type& v) {
-    using V = typename VectorOf<Acc>::type;
-    if constexpr (std::is_same_v<Value, Acc>) {
-        std::memcpy(&v, p, sizeof(V));
-    }
-    else {
-        static_assert(std::is_same_v<Value, float> && std::is_same_v<Acc, double>);
-        Float4 h;
-        std::memcpy(&h, p, sizeof(Float4));
-        v = __builtin_convertvector(h, V);
-    }
-}
-
-
-// Per tile of J latitudes (J contiguous streams of polynomials, as the inverse kernel's columns, the next tile
-// prefetched), the R x J values of A (leading dimension ld) held, and per block of NLV vectors along the polynomials:
-// the R x NLV partial sums loaded from Ct (R x k), J polynomial vectors each multiplied by the R rows, stored back.
-// R x NLV is 8 (independent accumulators: FMA latency hidden). Always inlined: compiled for the instruction set of
-// its caller
-template <int R, int NLV, int J, typename Value, typename Acc>
-inline __attribute__((always_inline)) void legendre_kernel_t_rows(const Acc* A, const Value* B, Acc* C, size_t k,
-                                                                  int n, Acc* Ct, int ld = R) {
-    using V            = typename VectorOf<Acc>::type;
-    constexpr int W    = int(sizeof(V) / sizeof(Acc));
-    constexpr size_t L = size_t(NLV) * size_t(W);
-    std::fill(Ct, Ct + size_t(R) * k, Acc(0));
-
-    auto pass = [&](int j0, auto tile) {
-        constexpr int Jt = decltype(tile)::value;
-        const Value* b[Jt];
-        Acc a[R][Jt];
-        ATLAS_TRANS_MP_UNROLL
-        for (int c = 0; c < Jt; ++c) {
-            b[c] = B + k * size_t(j0 + c);
-            ATLAS_TRANS_MP_UNROLL
-            for (int r = 0; r < R; ++r) {
-                a[r][c] = A[size_t(r) + size_t(ld) * size_t(j0 + c)];
-            }
-        }
-        size_t l = 0;
-        for (; l + L <= k; l += L) {
-            V acc[R][NLV];
-            ATLAS_TRANS_MP_UNROLL
-            for (int r = 0; r < R; ++r) {
-                ATLAS_TRANS_MP_UNROLL
-                for (int q = 0; q < NLV; ++q) {
-                    std::memcpy(&acc[r][q], Ct + k * size_t(r) + l + size_t(q * W), sizeof(V));
-                }
-            }
-            ATLAS_TRANS_MP_UNROLL
-            for (int c = 0; c < Jt; ++c) {
-                __builtin_prefetch(b[c] + size_t(Jt) * k + l);
-                ATLAS_TRANS_MP_UNROLL
-                for (int q = 0; q < NLV; ++q) {
-                    V bv;
-                    load_as<Value, Acc>(b[c] + l + size_t(q * W), bv);
-                    ATLAS_TRANS_MP_UNROLL
-                    for (int r = 0; r < R; ++r) {
-                        acc[r][q] += a[r][c] * bv;
-                    }
-                }
-            }
-            ATLAS_TRANS_MP_UNROLL
-            for (int r = 0; r < R; ++r) {
-                ATLAS_TRANS_MP_UNROLL
-                for (int q = 0; q < NLV; ++q) {
-                    std::memcpy(Ct + k * size_t(r) + l + size_t(q * W), &acc[r][q], sizeof(V));
-                }
-            }
-        }
-        for (; l < k; ++l) {
-            for (int r = 0; r < R; ++r) {
-                Acc t = Ct[k * size_t(r) + l];
-                for (int c = 0; c < Jt; ++c) {
-                    t += a[r][c] * static_cast<Acc>(b[c][l]);
-                }
-                Ct[k * size_t(r) + l] = t;
-            }
-        }
-    };
-    int j0 = 0;
-    for (; j0 + J <= n; j0 += J) {
-        pass(j0, std::integral_constant<int, J>{});
-    }
-    for (; j0 < n; ++j0) {
-        pass(j0, std::integral_constant<int, 1>{});
-    }
-
-    for (int r = 0; r < R; ++r) {
-        for (size_t l = 0; l < k; ++l) {
-            C[size_t(r) + size_t(ld) * l] = Ct[k * size_t(r) + l];
-        }
-    }
-}
-
-template <int R, typename Value, typename Acc>
-void legendre_kernel_t_default(const Acc* A, const Value* B, Acc* C, size_t k, int n, Acc* Ct) {
-    legendre_kernel_t_rows<R, (R <= 1 ? 4 : 2), 4>(A, B, C, k, n, Ct);
-}
-
-#if defined(__x86_64__)
-// fp32 polynomials and fp64 sums: as legendre_kernel_t_rows, with intrinsics, as gcc lowers the vector extensions'
-// conversion (__builtin_convertvector, 4 x fp32 to 4 x fp64) to 128-bit halves and inserts instead of one vcvtps2pd:
-// with few rows, slower than fp64 itself (AMD Rome, T1279, one field: 1.7 s against 0.56 s)
-template <int R, int NLV, int Jt>
-__attribute__((target("avx2,fma"))) inline __attribute__((always_inline)) void legendre_kernel_t_mixed_pass(
-    const double* A, const float* B, size_t k, int j0, double* Ct, int ld) {
-    constexpr size_t L = size_t(NLV) * 4;
-    const float* b[Jt];
-    double a[R][Jt];
-    ATLAS_TRANS_MP_UNROLL
-    for (int c = 0; c < Jt; ++c) {
-        b[c] = B + k * size_t(j0 + c);
-        ATLAS_TRANS_MP_UNROLL
-        for (int r = 0; r < R; ++r) {
-            a[r][c] = A[size_t(r) + size_t(ld) * size_t(j0 + c)];
-        }
-    }
-    size_t l = 0;
-    for (; l + L <= k; l += L) {
-        __m256d acc[R][NLV];
-        ATLAS_TRANS_MP_UNROLL
-        for (int r = 0; r < R; ++r) {
-            ATLAS_TRANS_MP_UNROLL
-            for (int q = 0; q < NLV; ++q) {
-                acc[r][q] = _mm256_loadu_pd(Ct + k * size_t(r) + l + size_t(4 * q));
-            }
-        }
-        ATLAS_TRANS_MP_UNROLL
-        for (int c = 0; c < Jt; ++c) {
-            __builtin_prefetch(b[c] + size_t(Jt) * k + l);
-            ATLAS_TRANS_MP_UNROLL
-            for (int q = 0; q < NLV; ++q) {
-                const __m256d bv = _mm256_cvtps_pd(_mm_loadu_ps(b[c] + l + size_t(4 * q)));
-                ATLAS_TRANS_MP_UNROLL
-                for (int r = 0; r < R; ++r) {
-                    acc[r][q] = _mm256_fmadd_pd(_mm256_set1_pd(a[r][c]), bv, acc[r][q]);
-                }
-            }
-        }
-        ATLAS_TRANS_MP_UNROLL
-        for (int r = 0; r < R; ++r) {
-            ATLAS_TRANS_MP_UNROLL
-            for (int q = 0; q < NLV; ++q) {
-                _mm256_storeu_pd(Ct + k * size_t(r) + l + size_t(4 * q), acc[r][q]);
-            }
-        }
-    }
-    for (; l < k; ++l) {
-        for (int r = 0; r < R; ++r) {
-            double t = Ct[k * size_t(r) + l];
-            for (int c = 0; c < Jt; ++c) {
-                t += a[r][c] * double(b[c][l]);
-            }
-            Ct[k * size_t(r) + l] = t;
-        }
-    }
-}
-
-template <int R>
-__attribute__((target("avx2,fma"))) void legendre_kernel_t_avx2_mixed(const double* A, const float* B, double* C,
-                                                                       size_t k, int n, double* Ct, int ld) {
-    constexpr int NLV = R <= 1 ? 8 : R <= 2 ? 4 : R <= 4 ? 2 : 1;
-    constexpr int J   = 4;
-    std::fill(Ct, Ct + size_t(R) * k, 0.);
-    int j0 = 0;
-    for (; j0 + J <= n; j0 += J) {
-        legendre_kernel_t_mixed_pass<R, NLV, J>(A, B, k, j0, Ct, ld);
-    }
-    for (; j0 < n; ++j0) {
-        legendre_kernel_t_mixed_pass<R, NLV, 1>(A, B, k, j0, Ct, ld);
-    }
-    for (int r = 0; r < R; ++r) {
-        for (size_t l = 0; l < k; ++l) {
-            C[size_t(r) + size_t(ld) * l] = Ct[k * size_t(r) + l];
-        }
-    }
-}
-
-template <int R, typename Value, typename Acc>
-__attribute__((target("avx2,fma"))) void legendre_kernel_t_avx2(const Acc* A, const Value* B, Acc* C, size_t k,
-                                                                 int n, Acc* Ct, int ld = R) {
-    if constexpr (std::is_same_v<Value, float> && std::is_same_v<Acc, double>) {
-        legendre_kernel_t_avx2_mixed<R>(A, B, C, k, n, Ct, ld);
-    }
-    else {
-        legendre_kernel_t_rows<R, (R <= 1 ? 8 : R <= 2 ? 4 : R <= 4 ? 2 : 1), 4>(A, B, C, k, n, Ct, ld);
-    }
-}
-#endif
-#endif
-
-// C = A B^T (see above), dispatched as legendre_kernel: the explicitly vectorised kernel for the rows it has
-template <typename Value, typename Acc>
-void legendre_kernel_t(const Acc* A, const Value* B, Acc* C, int m, size_t k, int n, Acc* Ct) {
-#if ATLAS_TRANS_MP_VECTORS
-#if defined(__x86_64__)
-    if (cpu_has_avx2_fma()) {
-        // more than 8 rows in blocks of 8 (each a pass over B), the remaining rows in one block
-        int r0 = 0;
-        for (; m - r0 > 8; r0 += 8) {
-            legendre_kernel_t_avx2<8>(A + r0, B, C + r0, k, n, Ct, m);
-        }
-        switch (m - r0) {
-            case 1:
-                return legendre_kernel_t_avx2<1>(A + r0, B, C + r0, k, n, Ct, m);
-            case 2:
-                return legendre_kernel_t_avx2<2>(A + r0, B, C + r0, k, n, Ct, m);
-            case 3:
-                return legendre_kernel_t_avx2<3>(A + r0, B, C + r0, k, n, Ct, m);
-            case 4:
-                return legendre_kernel_t_avx2<4>(A + r0, B, C + r0, k, n, Ct, m);
-            case 5:
-                return legendre_kernel_t_avx2<5>(A + r0, B, C + r0, k, n, Ct, m);
-            case 6:
-                return legendre_kernel_t_avx2<6>(A + r0, B, C + r0, k, n, Ct, m);
-            case 7:
-                return legendre_kernel_t_avx2<7>(A + r0, B, C + r0, k, n, Ct, m);
-            case 8:
-                return legendre_kernel_t_avx2<8>(A + r0, B, C + r0, k, n, Ct, m);
-        }
-    }
-#endif
-    if (m == 2) {
-        return legendre_kernel_t_default<2>(A, B, C, k, n, Ct);
-    }
-    if (m == 1) {
-        return legendre_kernel_t_default<1>(A, B, C, k, n, Ct);
-    }
-#endif
-    legendre_kernel_t_generic(A, B, C, m, k, n, Ct);
-}
-
 #if ATLAS_HAVE_BLAS
 // C (m x k) = A (m x n) B^T, B (k x n), column-major
 void blas_gemm_t(const double* A, const double* B, double* C, int m, size_t k, int n) {
@@ -1064,8 +590,12 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
                         TransParameters(config).write_legendre().empty();
         otf_blas_rows_      = number("ATLAS_TRANS_MP_OTF_BLAS", otf_blas_rows_);
         otf_tile_           = std::max(1, number("ATLAS_TRANS_MP_OTF_TILE", otf_tile_));
-        otf_blocking_.rows  = number("ATLAS_TRANS_MP_OTF_BLOCK", otf_blocking_.rows);
-        otf_blocking_.nv    = number("ATLAS_TRANS_MP_OTF_NV", otf_blocking_.nv);
+        otf_options_.rows   = number("ATLAS_TRANS_MP_OTF_BLOCK", otf_options_.rows);
+        otf_options_.nv     = number("ATLAS_TRANS_MP_OTF_NV", otf_options_.nv);
+
+        // the instruction set of the kernels (see SimdMP.h)
+        instruction_set_             = mp::instruction_set(option("simd", "ATLAS_TRANS_MP_SIMD", "auto"));
+        otf_options_.instruction_set = instruction_set_;
     }
 
     if (mpi::size() > 1) {
@@ -1272,7 +802,8 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
         Log::debug() << " - fft: " << fft_backend_ << '\n'
                      << " - matrix_multiply: " << TransParameters{config}.matrix_multiply() << '\n'
                      << " - legendre_cache: " << std::boolalpha << bool(legendre_cache_) << '\n'
-                     << " - legendre: " << (legendre_otf_ ? "on-the-fly" : "table") << std::endl;
+                     << " - legendre: " << (legendre_otf_ ? "on-the-fly" : "table") << '\n'
+                     << " - simd: " << to_string(instruction_set_) << std::endl;
 
 
         // precomputations for Legendre polynomials:
@@ -1298,8 +829,8 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
 
             if (legendre_otf_) {
                 ATLAS_TRACE("Legendre on-the-fly precomputations");
-                otf_ = std::make_unique<LegendreOnTheFly>(truncation_ + 1, nlatsLeg_, lats.data(), otf_blocking_);
-                Log::debug() << "TransMP: Legendre on-the-fly, fused (blocks of " << otf_blocking_.rows
+                otf_ = std::make_unique<LegendreOnTheFly>(truncation_ + 1, nlatsLeg_, lats.data(), otf_options_);
+                Log::debug() << "TransMP: Legendre on-the-fly, fused (blocks of " << otf_options_.rows
                              << " rows), BLAS from " << otf_blas_rows_ << " rows (tiles of " << otf_tile_
                              << " latitudes), coefficients " << eckit::Bytes(double(otf_->footprint())) << std::endl;
             }
@@ -1345,7 +876,7 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
                     ATLAS_TRACE_SCOPE("Legendre precomputations (structured)") {
                         if (legendre_tables_recurrence_) {
                             // by the on-the-fly recurrence (see LegendreOnTheFly: more accurate, and faster)
-                            const LegendreOnTheFly recurrence(truncation_ + 1, nlatsLeg_, lats.data(), {});
+                            const LegendreOnTheFly recurrence(truncation_ + 1, nlatsLeg_, lats.data(), otf_options_);
                             for (int jm = 0; jm <= truncation_ + 1; jm++) {
                                 recurrence.columns(jm, 0, nlatsLeg_, sym + legendre_sym_begin_[jm],
                                                    asym + legendre_asym_begin_[jm]);
@@ -2000,7 +1531,8 @@ void TransMP::invtrans_legendre(const int nlats, const std::vector<SpectralField
     // the kernel for products of few rows (memory-bound), BLAS GEMM for more (compute-bound); without BLAS the kernel
     // (AVX2, 64 rows: 1.2x BLAS, the eckit dense backends 1.0-2.8x)
     const bool kernel = matrix_multiply_ == MatrixMultiply::builtin_kernel || not ATLAS_HAVE_BLAS ||
-                        (matrix_multiply_ == MatrixMultiply::automatic && 2 * nb_fields <= legendre_kernel_rows_max());
+                        (matrix_multiply_ == MatrixMultiply::automatic &&
+                         2 * nb_fields <= legendre_product_rows_max(instruction_set_));
     const std::string gemm = kernel ? "builtin-kernel" : "blas";
     Log::debug() << "TransMP::invtrans_legendre: Legendre products with \"" << gemm << "\" using "
                  << nlatsLegReduced_ - nlat0_[0] << " latitudes out of " << nlatsGlobal_ / 2 << std::endl;
@@ -2077,7 +1609,7 @@ void TransMP::invtrans_legendre(const int nlats, const std::vector<SpectralField
 
     auto legendre_gemm = [&](const Value* A, const Value* B, Value* C, int m, size_t k, int n) {
         if (kernel) {
-            legendre_kernel(A, B, C, m, k, n, spectra_transposed.data());
+            legendre_product(instruction_set_, A, B, C, m, k, n, spectra_transposed.data());
             return;
         }
 #if ATLAS_HAVE_BLAS
@@ -2875,7 +2407,8 @@ void TransMP::dirtrans_legendre(const int nlats, const Acc scl_fourier[],
 
     // the matrix multiplications, as invtrans_legendre's
     const bool kernel = matrix_multiply_ == MatrixMultiply::builtin_kernel || not ATLAS_HAVE_BLAS ||
-                        (matrix_multiply_ == MatrixMultiply::automatic && 2 * nb_fields <= legendre_kernel_rows_max());
+                        (matrix_multiply_ == MatrixMultiply::automatic &&
+                         2 * nb_fields <= legendre_product_rows_max(instruction_set_));
     const std::string gemm = kernel ? "builtin-kernel" : "blas";
     ATLAS_TRACE(std::string(direct ? "Direct" : "Adjoint") + " Legendre Transform (matrix_multiply=" + gemm + ")");
 
@@ -2971,7 +2504,7 @@ void TransMP::dirtrans_legendre(const int nlats, const Acc scl_fourier[],
 
     auto legendre_gemm_t = [&](const Acc* A, const Value* B, Acc* C, int m, size_t k, int n) {
         if (kernel) {
-            legendre_kernel_t(A, B, C, m, k, n, spectra_transposed.data());
+            legendre_product_transposed(instruction_set_, A, B, C, m, k, n, spectra_transposed.data());
             return;
         }
 #if ATLAS_HAVE_BLAS

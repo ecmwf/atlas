@@ -17,7 +17,7 @@
 #include <type_traits>
 
 #include "atlas/runtime/Exception.h"
-#include "atlas/trans/mp/VectorsMP.h"
+#include "atlas/trans/mp/SimdMP.h"
 
 namespace atlas {
 namespace trans::mp {
@@ -119,7 +119,7 @@ struct Group {
 // std::true_type for even i = n - m, std::false_type for odd; q: NV vectors). Where P(m, m) is scaled (as latitude:
 // rescaled as the recurrence grows, zero until then), the recurrence runs with these lanes masked until all are
 // rescaled, then as for any group
-template <int NV, typename F>
+template <InstructionSet I, int NV, typename F>
 ATLAS_TRANS_MP_INLINE void recurrence(const Group& g, F&& f) {
     V u[NV];
     V q1[NV];
@@ -131,7 +131,8 @@ ATLAS_TRANS_MP_INLINE void recurrence(const Group& g, F&& f) {
         q2[k] = V{};
     }
     auto step = [&](int i) __attribute__((always_inline)) {
-        const double a = g.alpha[i];
+        Broadcast<I, double> a;
+        broadcast<I>(g.alpha[i], a);
         ATLAS_TRANS_MP_UNROLL
         for (int k = 0; k < NV; ++k) {
             const V q = (a - a * u[k]) * q1[k] - q2[k];
@@ -146,7 +147,13 @@ ATLAS_TRANS_MP_INLINE void recurrence(const Group& g, F&& f) {
         for (int k = 0; k < NV; ++k) {
             std::memcpy(&e[k], g.exp + 4 * k, sizeof(V));
         }
-        auto scaled = [&] {
+        Broadcast<I, double> zero;
+        Broadcast<I, double> one;
+        Broadcast<I, double> down;
+        broadcast<I>(0., zero);
+        broadcast<I>(1., one);
+        broadcast<I>(0x1p-900, down);
+        auto scaled  = [&] {
             V t = e[0];
             for (int k = 1; k < NV; ++k) {
                 t += e[k];
@@ -157,8 +164,8 @@ ATLAS_TRANS_MP_INLINE void recurrence(const Group& g, F&& f) {
             if (i > 0) {
                 step(i);
                 for (int k = 0; k < NV; ++k) {  // rescaled (1) where e > 0 and |Q| >= 1
-                    const V r = -__builtin_convertvector((q1[k] * q1[k] >= 1.) & (e[k] > 0.), V);
-                    const V s = (1. - r) + r * 0x1p-900;  // (exact: 2^-900 - 1 would round to -1)
+                    const V r = -__builtin_convertvector((q1[k] * q1[k] >= one) & (e[k] > zero), V);
+                    const V s = (one - r) + r * down;  // (exact: 2^-900 - 1 would round to -1)
                     q1[k] *= s;
                     q2[k] *= s;
                     e[k] -= r;
@@ -166,7 +173,7 @@ ATLAS_TRANS_MP_INLINE void recurrence(const Group& g, F&& f) {
             }
             V q[NV];
             for (int k = 0; k < NV; ++k) {
-                q[k] = q1[k] * (1. + __builtin_convertvector(e[k] > 0., V));  // zero where still scaled
+                q[k] = q1[k] * (one + __builtin_convertvector(e[k] > zero, V));  // zero where still scaled
             }
             i % 2 == 0 ? f(std::true_type{}, i, q) : f(std::false_type{}, i, q);
         }
@@ -197,21 +204,24 @@ ATLAS_TRANS_MP_INLINE void recurrence(const Group& g, F&& f) {
 // C leading dimension ld. Per n, each row's coefficient (broadcast) times Q, accumulated per latitude (lanes)
 template <int R, int NV, typename Value>
 struct Inverse {
-    static ATLAS_TRANS_MP_INLINE void run(const Group g, const double* Asym, const double* Aasym, const int ld,
-                                          const size_t nsym, const size_t nasym, Value* Csym, Value* Casym,
-                                          const int nc) {
+    template <InstructionSet I>
+    static ATLAS_TRANS_MP_INLINE void run(InstructionSetTag<I>, const Group g, const double* Asym, const double* Aasym,
+                                          const int ld, const size_t nsym, const size_t nasym, Value* Csym,
+                                          Value* Casym, const int nc) {
         V cs[R][NV]{};
         V ca[R][NV]{};
         auto acc = [&](V(&c)[R][NV], const double* a, const V* q) __attribute__((always_inline)) {
             ATLAS_TRANS_MP_UNROLL
             for (int r = 0; r < R; ++r) {
+                Broadcast<I, double> ar;
+                broadcast<I>(a[r], ar);
                 ATLAS_TRANS_MP_UNROLL
                 for (int k = 0; k < NV; ++k) {
-                    c[r][k] += a[r] * q[k];
+                    c[r][k] += ar * q[k];
                 }
             }
         };
-        recurrence<NV>(g, [&](auto sym, const int i, const V* q) __attribute__((always_inline)) {
+        recurrence<I, NV>(g, [&](auto sym, const int i, const V* q) __attribute__((always_inline)) {
             if constexpr (decltype(sym)::value) {
                 acc(cs, Asym + size_t(ld) * index_sym(nsym, i), q);
             }
@@ -233,7 +243,9 @@ struct Inverse {
 // (lanes) times Q, accumulated over the vectors to the lane sums
 template <int R, int NV, typename Acc>
 struct Direct {
-    static ATLAS_TRANS_MP_INLINE void run(const Group g, const Acc* Asym, const Acc* Aasym, const int ld, const int nc,
+    template <InstructionSet I>
+    static ATLAS_TRANS_MP_INLINE void run(InstructionSetTag<I>, const Group g, const Acc* Asym, const Acc* Aasym,
+                                          const int ld, const int nc,
                                           const size_t nsym, const size_t nasym, double* Bsym, double* Basym) {
         V fs[R][NV];
         V fa[R][NV];
@@ -259,7 +271,7 @@ struct Direct {
                 std::memcpy(b + 4 * r, &t, sizeof(V));
             }
         };
-        recurrence<NV>(g, [&](auto sym, const int i, const V* q) __attribute__((always_inline)) {
+        recurrence<I, NV>(g, [&](auto sym, const int i, const V* q) __attribute__((always_inline)) {
             if constexpr (decltype(sym)::value) {
                 acc(fs, Bsym + ldb * index_sym(nsym, i), q);
             }
@@ -273,12 +285,16 @@ struct Direct {
 // tile: P = W Q at the 4 NV latitudes (per n, symmetric/antisymmetric, the latitudes contiguous, ld apart)
 template <int NV, typename Value>
 struct Tile {
-    static ATLAS_TRANS_MP_INLINE void run(const Group g, const double* w, const size_t nsym, const size_t nasym,
+    template <InstructionSet I>
+    static ATLAS_TRANS_MP_INLINE void run(InstructionSetTag<I>, const Group g, const double* w, const size_t nsym,
+                                          const size_t nasym,
                                           const size_t ld, Value* Tsym, Value* Tasym) {
         auto put = [&](Value* t, const double wi, const V* q) __attribute__((always_inline)) {
+            Broadcast<I, double> w;
+            broadcast<I>(wi, w);
             ATLAS_TRANS_MP_UNROLL
             for (int k = 0; k < NV; ++k) {
-                const V p = wi * q[k];
+                const V p = w * q[k];
                 if constexpr (std::is_same_v<Value, double>) {
                     std::memcpy(t + 4 * k, &p, sizeof(V));
                 }
@@ -288,7 +304,7 @@ struct Tile {
                 }
             }
         };
-        recurrence<NV>(g, [&](auto sym, const int i, const V* q) __attribute__((always_inline)) {
+        recurrence<I, NV>(g, [&](auto sym, const int i, const V* q) __attribute__((always_inline)) {
             if constexpr (decltype(sym)::value) {
                 put(Tsym + ld * index_sym(nsym, i), w[i], q);
             }
@@ -298,30 +314,6 @@ struct Tile {
         });
     }
 };
-
-// Kernel::run(args...) compiled for the baseline instruction set (x86-64: SSE2; arm64: NEON), or for AVX2/FMA (x86-64,
-// where the CPU has them, whatever the build's flags)
-template <typename Kernel, typename... Args>
-void run_baseline(Args... args) {
-    Kernel::run(args...);
-}
-
-#if defined(__x86_64__)
-template <typename Kernel, typename... Args>
-__attribute__((target("avx2,fma"))) void run_avx2(Args... args) {
-    Kernel::run(args...);
-}
-#endif
-
-template <typename Kernel, typename... Args>
-void run(Args... args) {
-#if defined(__x86_64__)
-    if (cpu_has_avx2_fma()) {
-        return run_avx2<Kernel>(args...);
-    }
-#endif
-    run_baseline<Kernel>(args...);
-}
 
 // f(std::integral_constant<int, R>, std::integral_constant<int, NV>) for R = 1 .. 4, NV = 1, 2, 4
 template <typename F>
@@ -352,8 +344,8 @@ void with_block(const int R, const int NV, F&& f) {
 // fused latitudes per block, in vectors of 4: enough independent recurrences to hide the FMA latency, the
 // accumulators within the vector registers or nearly. AVX2 (AMD Rome, T1279, 2/4/8 rows): 4 fastest (1.2-1.25x 2 or
 // 1, despite spills); NEON (Apple M, T639): within 10%, 2 for blocks of more than 2 rows
-int latitude_vectors(const LegendreOnTheFly::Blocking& blocking, const int R) {
-    return blocking.nv > 0 ? blocking.nv : cpu_has_avx2_fma() || R == 1 ? 4 : 2;
+int latitude_vectors(const LegendreOnTheFly::Options& options, const int R) {
+    return options.nv > 0 ? options.nv : options.instruction_set == InstructionSet::avx2 || R == 1 ? 4 : 2;
 }
 
 }  // namespace
@@ -369,13 +361,14 @@ struct LegendreOnTheFly::Wavenumber {
     const double* u;      // per latitude (from the first)
     const double* pmm;
     const int* pmm_exp;
+    InstructionSet isa;   // of the kernels
 
     // the latitudes from the first, nb of them, in groups of G (4 NV): per group vector(c0, nc, group) (a group past
-    // the last latitude padded with zeros: zero polynomials) or, without vector extensions, scalar(c) per latitude
+    // the last latitude padded with zeros: zero polynomials) or, with InstructionSet::scalar, scalar(c) per latitude
     template <typename Vector, typename Scalar>
     void groups(const int G, const int nb, Vector&& vector, Scalar&& scalar) const {
 #if ATLAS_TRANS_MP_VECTORS
-        for (int c0 = 0; c0 < nb; c0 += G) {
+        for (int c0 = 0; c0 < nb && isa != InstructionSet::scalar; c0 += G) {
             const int nc       = std::min(G, nb - c0);
             const bool scaled  = std::any_of(pmm_exp + c0, pmm_exp + c0 + nc, [](int e) { return e > 0; });
             double exp[16]     = {};
@@ -391,11 +384,13 @@ struct LegendreOnTheFly::Wavenumber {
                 vector(c0, nc, Group{ni, alpha, up, pp, scaled ? exp : nullptr});
             }
         }
-#else
+        if (isa != InstructionSet::scalar) {
+            return;
+        }
+#endif
         for (int c = 0; c < nb; ++c) {
             scalar(c);
         }
-#endif
     }
 
     // the polynomials at latitude c, as tables (ld apart): P, or Q (scaled false)
@@ -409,20 +404,21 @@ LegendreOnTheFly::Wavenumber LegendreOnTheFly::wavenumber(const int m, const int
     ATLAS_ASSERT(0 <= m && m <= trc_ && 0 <= lat0 && lat0 <= nlats_);
     const size_t first = offset(trc_, m);
     const size_t lat   = size_t(m) * size_t(nlats_) + size_t(lat0);
-    return {trc_ - m,           num_sym(trc_, m),   num_asym(trc_, m), alpha_.data() + first, w_.data() + first,
-            u_.data() + lat0,   pmm_.data() + lat,  pmm_exp_.data() + lat};
+    return {trc_ - m,         num_sym(trc_, m),      num_asym(trc_, m), alpha_.data() + first, w_.data() + first,
+            u_.data() + lat0, pmm_.data() + lat,     pmm_exp_.data() + lat, options_.instruction_set};
 }
 
 // --------------------------------------------------------------------------------------------------------------------
 
 LegendreOnTheFly::LegendreOnTheFly(const int truncation, const int nlats, const double lats[],
-                                   const Blocking& blocking):
-    trc_(truncation), nlats_(nlats), blocking_(blocking) {
+                                   const Options& options):
+    trc_(truncation), nlats_(nlats), options_(options) {
     ATLAS_ASSERT(trc_ >= 0 && nlats_ >= 0);
-    blocking_.rows = std::clamp(blocking_.rows, 1, 4);
-    if (blocking_.nv != 1 && blocking_.nv != 2 && blocking_.nv != 4) {
-        blocking_.nv = 0;
+    options_.rows = std::clamp(options_.rows, 1, 4);
+    if (options_.nv != 1 && options_.nv != 2 && options_.nv != 4) {
+        options_.nv = 0;
     }
+    ATLAS_ASSERT(options_.instruction_set <= detected_instruction_set());
     const auto nl = size_t(nlats_);
 
     // per latitude: u, and sin(colatitude) from sin^2 = u (2 - u) (the latitude as represented by u); within ~1 m of
@@ -511,7 +507,7 @@ void LegendreOnTheFly::columns(const int m, const int lat0, const int nb, Value 
 #if ATLAS_TRANS_MP_VECTORS
             tile_sym.resize(G * k.nsym);
             tile_asym.resize(G * k.nasym);
-            run<Tile<4, double>>(group, k.w, k.nsym, k.nasym, size_t(G), tile_sym.data(), tile_asym.data());
+            dispatch<Tile<4, double>>(k.isa, group, k.w, k.nsym, k.nasym, size_t(G), tile_sym.data(), tile_asym.data());
             for (int c = 0; c < nc; ++c) {
                 Value* s = sym + size_t(c0 + c) * k.nsym;
                 Value* a = asym + size_t(c0 + c) * k.nasym;
@@ -536,7 +532,7 @@ void LegendreOnTheFly::tile(const int m, const int lat0, const int nb, const siz
         16, nb,
         [&](int c0, int, const auto& group) {
 #if ATLAS_TRANS_MP_VECTORS
-            run<Tile<4, Value>>(group, k.w, k.nsym, k.nasym, ld, sym + c0, asym + c0);
+            dispatch<Tile<4, Value>>(k.isa, group, k.w, k.nsym, k.nasym, ld, sym + c0, asym + c0);
 #endif
         },
         [&](int c) { k.latitude(c, true, sym + c, asym + c, ld); });
@@ -563,17 +559,17 @@ void LegendreOnTheFly::multiply(const int m, const int lat0, const int nb, const
         }
     }
 
-    for (int r0 = 0; r0 < nrows; r0 += blocking_.rows) {
-        const int R  = std::min(blocking_.rows, nrows - r0);
-        const int NV = latitude_vectors(blocking_, R);
+    for (int r0 = 0; r0 < nrows; r0 += options_.rows) {
+        const int R  = std::min(options_.rows, nrows - r0);
+        const int NV = latitude_vectors(options_, R);
         k.groups(
             4 * NV, nb,
             [&](int c0, int nc, const auto& group) {
 #if ATLAS_TRANS_MP_VECTORS
                 with_block(R, NV, [&](auto r, auto nv) {
                     const size_t c = size_t(r0) + ld * size_t(c0);
-                    run<Inverse<decltype(r)::value, decltype(nv)::value, Value>>(
-                        group, As + r0, Aa + r0, nrows, k.nsym, k.nasym, Csym + c, Casym + c, nc);
+                    dispatch<Inverse<decltype(r)::value, decltype(nv)::value, Value>>(
+                        k.isa, group, As + r0, Aa + r0, nrows, k.nsym, k.nasym, Csym + c, Casym + c, nc);
                 });
 #endif
             },
@@ -609,16 +605,16 @@ void LegendreOnTheFly::multiply_transposed(const int m, const int lat0, const in
     double* q     = Basym + 4 * ld * k.nasym;
     std::fill(Bsym, q, 0.);
 
-    for (int r0 = 0; r0 < nrows; r0 += blocking_.rows) {
-        const int R  = std::min(blocking_.rows, nrows - r0);
-        const int NV = latitude_vectors(blocking_, R);
+    for (int r0 = 0; r0 < nrows; r0 += options_.rows) {
+        const int R  = std::min(options_.rows, nrows - r0);
+        const int NV = latitude_vectors(options_, R);
         k.groups(
             4 * NV, nb,
             [&](int c0, int nc, const auto& group) {
 #if ATLAS_TRANS_MP_VECTORS
                 with_block(R, NV, [&](auto r, auto nv) {
                     const size_t c = size_t(r0) + ld * size_t(c0);
-                    run<Direct<decltype(r)::value, decltype(nv)::value, Acc>>(group, Asym + c, Aasym + c, nrows, nc,
+                    dispatch<Direct<decltype(r)::value, decltype(nv)::value, Acc>>(k.isa, group, Asym + c, Aasym + c, nrows, nc,
                                                                                k.nsym, k.nasym, Bsym + 4 * r0,
                                                                                Basym + 4 * r0);
                 });

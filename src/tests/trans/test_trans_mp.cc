@@ -698,6 +698,10 @@ CASE("mp rejects unsupported configurations") {
     if (not ATLAS_HAVE_BLAS) {
         EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("matrix_multiply", "blas")));
     }
+    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("simd", "sse2")));  // instruction sets: see SimdMP.h
+    if (trans::mp::detected_instruction_set() < trans::mp::InstructionSet::avx2) {
+        EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("simd", "avx2")));  // not on this CPU
+    }
 }
 
 //-----------------------------------------------------------------------------
