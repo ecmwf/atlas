@@ -124,3 +124,17 @@ ecbuild_add_test( TARGET atlas_test_trans_mp_otf
   ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
   CONDITION atlas_HAVE_ATLAS_TRANS
 )
+
+ecbuild_add_test( TARGET atlas_test_trans_mp_legendre
+  SOURCES   test_trans_mp_legendre.cc TransMPTestTools.h
+  LIBS      atlas
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
+  CONDITION atlas_HAVE_ATLAS_TRANS
+)
+
+ecbuild_add_test( TARGET atlas_test_trans_mp_formulation
+  SOURCES   test_trans_mp_formulation.cc TransMPTestTools.h
+  LIBS      atlas
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
+  CONDITION atlas_HAVE_ATLAS_TRANS
+)

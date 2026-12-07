@@ -11,7 +11,9 @@
 // On-the-fly Legendre polynomials of the "mp" spectral transforms (sandbox, "legendre": "on-the-fly") against the
 // tables of an independent computation (Belousov's, "legendre_tables": "belousov"): polynomials (single coefficients),
 // inverse and direct transforms (round-off), round trips; and against tables computed by the same recurrence
-// ("legendre_tables": "recurrence", the default): the same polynomials
+// ("legendre_tables": "recurrence", the default): the same polynomials. (The polynomials themselves, and the
+// transforms against their formulation in every configuration: test_trans_mp_legendre.cc,
+// test_trans_mp_formulation.cc)
 
 #include <algorithm>
 #include <cmath>
@@ -20,11 +22,8 @@
 #include <vector>
 
 #include "atlas/grid.h"
-#include "atlas/grid/detail/spacing/gaussian/Latitudes.h"
 #include "atlas/option.h"
 #include "atlas/trans/Trans.h"
-#include "atlas/trans/mp/LegendreOnTheFlyMP.h"
-#include "atlas/trans/mp/LegendrePolynomialsMP.h"
 
 #include "tests/AtlasTestEnvironment.h"
 
@@ -119,7 +118,7 @@ CASE("mp on-the-fly: polynomials (single coefficients) as the tables, polar cuto
             }
             Log::info() << grid << " T" << T << " polar_cutoff " << cutoff << ": max relative difference " << worst
                         << std::endl;
-            EXPECT(worst < 2.e-12);  // Belousov's rounding (on the fly: T1279, 4e-11 of exact at most)
+            EXPECT(worst < 2.e-12);  // the recurrence's rounding (~n u near the poles; Belousov's ~u)
         }
     }
 }
@@ -195,42 +194,6 @@ CASE("mp on-the-fly: high truncation, P(m, m) below the fp64 range near the pole
     const double d = max_relative_difference(invtrans(otf, sp, 1), invtrans(table, sp, 1));
     Log::info() << "F640 T" << T << ": max relative difference " << d << std::endl;
     EXPECT(d < 1.e-11);
-}
-
-CASE("mp on-the-fly: polynomials against Belousov's, every (m, n), high truncation (P(m, m) scaled near the poles)") {
-    // LegendreOnTheFly directly (columns at single latitudes: the vector code, lanes padded), against
-    // compute_legendre_polynomials_lat, at every 16th Gaussian latitude of T2047 (from the pole)
-    const int T = 2047, trc = T + 1, N = (T + 1) / 2;
-    std::vector<double> lat(2 * size_t(N));
-    grid::spacing::gaussian::gaussian_latitudes_npole_spole(N, lat.data());
-    std::vector<double> lats(N);
-    for (int j = 0; j < N; ++j) {
-        lats[j] = std::min(lat[j], 89.9999999) * M_PI / 180.;
-    }
-    const trans::mp::LegendreOnTheFly otf(trc, N, lats.data(), {});
-    trans::mp::LegendrePolynomialsWorkspace workspace(trc);
-    std::vector<double> belousov(size_t(trc + 2) * size_t(trc + 1) / 2);
-    std::vector<double> sym(trc + 2);
-    std::vector<double> asym(trc + 2);
-    double worst = 0.;
-    double pmax  = 0.;
-    for (int j = 0; j < N; j += 16) {
-        trans::mp::compute_legendre_polynomials_lat(lats[j], belousov.data(), workspace);
-        for (int m = 0; m <= trc; ++m) {
-            otf.columns(m, j, 1, sym.data(), asym.data());
-            const size_t nsym  = size_t(trc - m + 2) / 2;
-            const size_t nasym = size_t(trc - m + 1) / 2;
-            for (int n = m; n <= trc; ++n) {
-                const auto i   = size_t(n - m);
-                const double p = i % 2 == 0 ? sym[nsym - 1 - i / 2] : asym[nasym - 1 - i / 2];
-                const double b = belousov[size_t((2 * trc + 3 - m) * m / 2) + i];
-                worst          = std::max(worst, std::abs(p - b));
-                pmax           = std::max(pmax, std::abs(b));
-            }
-        }
-    }
-    Log::info() << "T" << T << ": max abs difference " << worst << " (max |P| " << pmax << ")" << std::endl;
-    EXPECT(worst < 1.e-11 * pmax);  // Belousov's rounding near the poles (T1999: 2e-10 at |P| 33)
 }
 
 //-----------------------------------------------------------------------------

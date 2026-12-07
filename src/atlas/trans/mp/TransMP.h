@@ -77,8 +77,9 @@ int fourier_truncation(const int truncation,  // truncation
 ///   for one row, 2 for more); with BLAS, from ATLAS_TRANS_MP_OTF_BLAS rows (default 16: AMD Rome, T1279, fused as
 ///   fast as BLAS; half as many if BLAS multiplies in fp32) in tiles of ATLAS_TRANS_MP_OTF_TILE latitudes (default
 ///   32) multiplied by BLAS GEMM
-/// - "legendre_tables" (sandbox): tables computed by "recurrence" (default, the recurrence of LegendreOnTheFly: more
-///   accurate, and faster) or "belousov" (compute_legendre_polynomials)
+/// - "legendre_tables" (sandbox): tables computed by "recurrence" (default, the recurrence of LegendreOnTheFly: 1.7x
+///   faster; polynomials within ~n u of exact near the poles, as the tables are used alike) or "belousov"
+///   (compute_legendre_polynomials: ~u)
 ///
 /// Direct transforms (Gaussian quadrature, with the Legendre tables and products of the inverse transforms):
 /// - "dirtrans_accumulation": precision fp32, "fp64" (default: the products of the fp32 polynomials accumulated in
