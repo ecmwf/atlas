@@ -29,12 +29,14 @@
 #include <cmath>
 #include <limits>
 #include <random>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "atlas/grid/Grid.h"
 #include "atlas/runtime/Exception.h"
 #include "atlas/trans/Trans.h"
+#include "atlas/trans/mp/SimdMP.h"
 
 namespace atlas {
 namespace test {
@@ -66,6 +68,20 @@ inline std::vector<double> random_spectra(int T, int nb_fields, unsigned seed = 
         }
     }
     return sp;
+}
+
+// -- instruction sets --
+
+// those of this CPU, from the scalar reference to the most capable (names as the "simd" option)
+inline std::vector<std::string> instruction_sets() {
+    using trans::mp::InstructionSet;
+    std::vector<std::string> names;
+    for (auto isa : {InstructionSet::scalar, InstructionSet::baseline, InstructionSet::avx2}) {
+        if (isa <= trans::mp::detected_instruction_set()) {
+            names.push_back(trans::mp::to_string(isa));
+        }
+    }
+    return names;
 }
 
 // -- differences --

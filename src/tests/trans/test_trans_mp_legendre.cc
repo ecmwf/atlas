@@ -16,19 +16,25 @@
 // - Unsoeld's theorem (the addition theorem at coincident points): sum over m of the squares, at any latitude
 // - orthonormality under Gaussian quadrature (exact for the products of two polynomials of degree <= T)
 // - both generators alike at high truncation, where P(m, m) is below the fp64 range near the poles
-// and the products of LegendreOnTheFly (inverse and direct, any numbers of rows and latitudes) as the products of
-// its polynomials, whatever their blocking
+// and, for every instruction set of the kernels (the scalar reference, and the vector ones of the CPU, see SimdMP.h):
+// the polynomials of LegendreOnTheFly as the scalar reference's, its products (inverse and direct, any numbers of
+// rows and latitudes, any blocking) as the products of its polynomials, and the products with tables
+// (LegendreProductsMP) as the scalar implementation's
 
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <random>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "atlas/grid/detail/spacing/gaussian/Latitudes.h"
 #include "atlas/trans/mp/LegendreOnTheFlyMP.h"
 #include "atlas/trans/mp/LegendrePolynomialsMP.h"
+#include "atlas/trans/mp/LegendreProductsMP.h"
 
 #include "tests/AtlasTestEnvironment.h"
 #include "tests/trans/TransMPTestTools.h"
@@ -38,6 +44,7 @@ namespace test {
 
 //-----------------------------------------------------------------------------
 
+using trans::mp::InstructionSet;
 using trans::mp::LegendreOnTheFly;
 
 // index of P(m, n), 0 <= m <= n <= T, as the spectral coefficients
@@ -311,15 +318,58 @@ void check_products(const LegendreOnTheFly& otf, int m, int lat0, int nb, int nr
     EXPECT(worst < tolerance);
 }
 
-CASE("LegendreOnTheFly: products as the products of its polynomials, any rows, latitudes and blocking") {
+CASE("LegendreOnTheFly: polynomials of every instruction set as the scalar reference's") {
+    const int T     = 255;
+    const auto lats = gaussian_hemisphere((T + 1) / 2).first;
+    const int nl    = int(lats.size());
+    const LegendreOnTheFly reference(T, nl, lats.data(), {4, 0, InstructionSet::scalar});
+    for (const auto& simd : instruction_sets()) {
+        const LegendreOnTheFly otf(T, nl, lats.data(), {4, 0, trans::mp::instruction_set(simd)});
+        double worst = 0.;
+        for (int m = 0; m <= T; ++m) {
+            const size_t nsym  = size_t(T - m + 2) / 2;
+            const size_t nasym = size_t(T - m + 1) / 2;
+            std::vector<double> rs(nsym * size_t(nl)), ra(nasym * size_t(nl)), s(rs.size()), a(ra.size());
+            reference.columns(m, 0, nl, rs.data(), ra.data());
+            otf.columns(m, 0, nl, s.data(), a.data());
+            for (size_t i = 0; i < s.size(); ++i) {
+                worst = std::max(worst, std::abs(s[i] - rs[i]));
+            }
+            for (size_t i = 0; i < a.size(); ++i) {
+                worst = std::max(worst, std::abs(a[i] - ra[i]));
+            }
+        }
+        // the instruction sets round differently (FMA contraction or not), within the recurrence's own rounding:
+        // ~n u near the poles (x86-64: scalar and baseline without FMA, avx2 with: T255 1e-12, |P| < 23)
+        const double bound = 10. * T * std::numeric_limits<double>::epsilon() * 23.;
+        Log::info() << simd << ": max abs difference " << worst << " (bound " << bound << ")" << std::endl;
+        EXPECT(worst < bound);
+    }
+}
+
+// the blockings of the fused products of an instruction set (the scalar implementation has none)
+std::vector<std::pair<int, int>> blockings(const std::string& simd) {
+    if (simd == "scalar") {
+        return {{4, 0}};
+    }
+    std::vector<std::pair<int, int>> b;
+    for (int rows : {1, 2, 3, 4}) {
+        for (int nv : {0, 1, 2, 4}) {
+            b.emplace_back(rows, nv);
+        }
+    }
+    return b;
+}
+
+CASE("LegendreOnTheFly: products as the products of its polynomials, any rows, latitudes, blocking, instruction set") {
     // T255 at Gaussian latitudes (P(m, m) scaled near the poles for m > ~140); numbers of rows and latitudes not
     // multiples of any blocking, from the pole or not
     const int T     = 255;
     const auto lats = gaussian_hemisphere((T + 1) / 2).first;
     const int nl    = int(lats.size());
-    for (int rows : {1, 2, 3, 4}) {
-        for (int nv : {0, 1, 2, 4}) {
-            const LegendreOnTheFly otf(T, nl, lats.data(), {rows, nv});
+    for (const auto& simd : instruction_sets()) {
+        for (const auto& [rows, nv] : blockings(simd)) {
+            const LegendreOnTheFly otf(T, nl, lats.data(), {rows, nv, trans::mp::instruction_set(simd)});
             double worst64 = 0.;
             double worst32 = 0.;
             for (int m : {0, 1, 17, 150, 254, 255}) {
@@ -330,39 +380,105 @@ CASE("LegendreOnTheFly: products as the products of its polynomials, any rows, l
                     }
                 }
             }
-            Log::info() << "blocking rows " << rows << ", nv " << nv << ": max relative difference " << worst64
-                        << " (fp64), " << worst32 << " (fp32)" << std::endl;
+            Log::info() << simd << ", blocking rows " << rows << ", nv " << nv << ": max relative difference "
+                        << worst64 << " (fp64), " << worst32 << " (fp32)" << std::endl;
         }
     }
 }
 
-CASE("LegendreOnTheFly: tiles as columns (transposed), fp64 and fp32") {
+CASE("LegendreOnTheFly: tiles as columns (transposed), fp64 and fp32, every instruction set") {
     const int T     = 255;
     const auto lats = gaussian_hemisphere((T + 1) / 2).first;
     const int nl    = int(lats.size());
-    const LegendreOnTheFly otf(T, nl, lats.data(), {});
-    for (int m : {0, 3, 150, 255}) {
-        for (const auto& [lat0, nb] : std::vector<std::pair<int, int>>{{0, nl}, {7, 21}}) {
-            const size_t nsym  = size_t(T - m + 2) / 2;
-            const size_t nasym = size_t(T - m + 1) / 2;
-            const size_t ld    = size_t(nb + 15) / 16 * 16;
-            std::vector<double> csym(nsym * size_t(nb)), casym(nasym * size_t(nb));
-            otf.columns(m, lat0, nb, csym.data(), casym.data());
-            std::vector<double> tsym(nsym * ld), tasym(nasym * ld);
-            otf.tile(m, lat0, nb, ld, tsym.data(), tasym.data());
-            std::vector<float> fsym(nsym * ld), fasym(nasym * ld);
-            otf.tile(m, lat0, nb, ld, fsym.data(), fasym.data());
-            for (int c = 0; c < nb; ++c) {
-                for (size_t l = 0; l < nsym; ++l) {
-                    EXPECT(tsym[l * ld + size_t(c)] == csym[nsym * size_t(c) + l]);
-                    EXPECT(fsym[l * ld + size_t(c)] == float(csym[nsym * size_t(c) + l]));
+    for (const auto& simd : instruction_sets()) {
+        const LegendreOnTheFly otf(T, nl, lats.data(), {4, 0, trans::mp::instruction_set(simd)});
+        for (int m : {0, 3, 150, 255}) {
+            for (const auto& [lat0, nb] : std::vector<std::pair<int, int>>{{0, nl}, {7, 21}}) {
+                const size_t nsym  = size_t(T - m + 2) / 2;
+                const size_t nasym = size_t(T - m + 1) / 2;
+                const size_t ld    = size_t(nb + 15) / 16 * 16;
+                std::vector<double> csym(nsym * size_t(nb)), casym(nasym * size_t(nb));
+                otf.columns(m, lat0, nb, csym.data(), casym.data());
+                std::vector<double> tsym(nsym * ld), tasym(nasym * ld);
+                otf.tile(m, lat0, nb, ld, tsym.data(), tasym.data());
+                std::vector<float> fsym(nsym * ld), fasym(nasym * ld);
+                otf.tile(m, lat0, nb, ld, fsym.data(), fasym.data());
+                bool same = true;
+                for (int c = 0; c < nb; ++c) {
+                    for (size_t l = 0; l < nsym; ++l) {
+                        same = same && tsym[l * ld + size_t(c)] == csym[nsym * size_t(c) + l] &&
+                               fsym[l * ld + size_t(c)] == float(csym[nsym * size_t(c) + l]);
+                    }
+                    for (size_t l = 0; l < nasym; ++l) {
+                        same = same && tasym[l * ld + size_t(c)] == casym[nasym * size_t(c) + l] &&
+                               fasym[l * ld + size_t(c)] == float(casym[nasym * size_t(c) + l]);
+                    }
                 }
-                for (size_t l = 0; l < nasym; ++l) {
-                    EXPECT(tasym[l * ld + size_t(c)] == casym[nasym * size_t(c) + l]);
-                    EXPECT(fasym[l * ld + size_t(c)] == float(casym[nasym * size_t(c) + l]));
-                }
+                EXPECT(same);
             }
         }
+    }
+}
+
+//-----------------------------------------------------------------------------
+
+// products with tables (random polynomials): every instruction set as the scalar implementation, any rows (in
+// passes of the kernels' rows, the remainder of any size), numbers of polynomials and latitudes not multiples of the
+// vectors, fp64, fp32 and fp32 polynomials with fp64 sums (direct)
+template <typename Value, typename Acc>
+double table_products_difference(InstructionSet isa, int m, size_t k, int n) {
+    std::mt19937 gen(unsigned(m * 1000 + int(k)));
+    std::uniform_real_distribution<double> dist(-1., 1.);
+    auto random = [&](size_t size, auto value) {
+        std::vector<decltype(value)> v(size);
+        for (auto& x : v) {
+            x = static_cast<decltype(value)>(dist(gen));
+        }
+        return v;
+    };
+    const auto B = random(k * size_t(n), Value(0));
+    double worst = 0.;
+    auto compare = [&](const auto& c, const auto& ref, double scale) {
+        for (size_t i = 0; i < c.size(); ++i) {
+            worst = std::max(worst, std::abs(double(c[i]) - double(ref[i])) / scale);
+        }
+    };
+    if constexpr (std::is_same_v<Value, Acc>) {  // inverse: C (m x n) = A (m x k) B
+        const auto A = random(size_t(m) * k, Value(0));
+        std::vector<Value> C(size_t(m) * size_t(n)), R(C.size()), work(size_t(m) * k);
+        trans::mp::legendre_product(isa, A.data(), B.data(), C.data(), m, k, n, work.data());
+        trans::mp::legendre_product(InstructionSet::scalar, A.data(), B.data(), R.data(), m, k, n, work.data());
+        compare(C, R, double(k));
+    }
+    {  // direct: C (m x k) = A (m x n) B^T
+        const auto A = random(size_t(m) * size_t(n), Acc(0));
+        std::vector<Acc> C(size_t(m) * k), R(C.size()), work(size_t(m) * k);
+        trans::mp::legendre_product_transposed(isa, A.data(), B.data(), C.data(), m, k, n, work.data());
+        trans::mp::legendre_product_transposed(InstructionSet::scalar, A.data(), B.data(), R.data(), m, k, n,
+                                               work.data());
+        compare(C, R, double(n));
+    }
+    return worst;
+}
+
+CASE("Legendre products with tables: every instruction set as the scalar implementation") {
+    for (const auto& simd : instruction_sets()) {
+        const auto isa = trans::mp::instruction_set(simd);
+        double fp64    = 0.;
+        double fp32    = 0.;
+        double mixed   = 0.;
+        for (int m : {1, 2, 3, 5, 8, 9, 16, 19}) {
+            for (const auto& [k, n] : std::vector<std::pair<size_t, int>>{{1, 1}, {37, 23}, {128, 64}, {255, 130}}) {
+                fp64  = std::max(fp64, table_products_difference<double, double>(isa, m, k, n));
+                fp32  = std::max(fp32, table_products_difference<float, float>(isa, m, k, n));
+                mixed = std::max(mixed, table_products_difference<float, double>(isa, m, k, n));
+            }
+        }
+        Log::info() << simd << ": max relative difference " << fp64 << " (fp64), " << fp32 << " (fp32), " << mixed
+                    << " (fp32 polynomials, fp64 sums)" << std::endl;
+        EXPECT(fp64 < 1.e-15);
+        EXPECT(fp32 < 1.e-6);
+        EXPECT(mixed < 1.e-15);
     }
 }
 

@@ -9,8 +9,8 @@
  */
 
 // The "mp" spectral transforms against their formulation (see TransMPTestTools.h), in every configuration of the
-// Legendre polynomials (tables computed by the recurrence or by Belousov's method, or on the fly) and working
-// precision (fp64, fp32):
+// Legendre polynomials (tables computed by the recurrence or by Belousov's method, or on the fly), working precision
+// (fp64, fp32) and instruction set of the kernels (the scalar reference, and the vector ones of the CPU, see SimdMP.h):
 // - inverse transforms: spherical harmonics, on regular and reduced Gaussian grids, global and cropped
 // - direct transforms: the coefficients of spherical harmonics (Gaussian quadrature, exact)
 // - winds: rotational and divergent flows of degree 1 (solid-body rotations, sources), inverse and direct
@@ -48,15 +48,19 @@ struct Configuration {
 
 std::vector<Configuration> configurations() {
     std::vector<Configuration> c;
-    for (const std::string precision : {"fp64", "fp32"}) {
-        for (const auto& [legendre, tables] : std::vector<std::pair<std::string, std::string>>{
-                 {"table", "recurrence"}, {"table", "belousov"}, {"on-the-fly", "recurrence"}}) {
-            util::Config config = option::type("mp");
-            config.set("precision", precision);
-            config.set("legendre", legendre);
-            config.set("legendre_tables", tables);
-            const std::string name = (legendre == "table" ? "tables (" + tables + ")" : legendre) + " " + precision;
-            c.push_back({name, config, precision == "fp64" ? 1.e-12 : 2.e-6});
+    for (const auto& simd : instruction_sets()) {
+        for (const std::string precision : {"fp64", "fp32"}) {
+            for (const auto& [legendre, tables] : std::vector<std::pair<std::string, std::string>>{
+                     {"table", "recurrence"}, {"table", "belousov"}, {"on-the-fly", "recurrence"}}) {
+                util::Config config = option::type("mp");
+                config.set("precision", precision);
+                config.set("legendre", legendre);
+                config.set("legendre_tables", tables);
+                config.set("simd", simd);
+                const std::string name =
+                    (legendre == "table" ? "tables (" + tables + ")" : legendre) + " " + precision + " " + simd;
+                c.push_back({name, config, precision == "fp64" ? 1.e-12 : 2.e-6});
+            }
         }
     }
     return c;

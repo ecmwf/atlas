@@ -77,6 +77,9 @@ int fourier_truncation(const int truncation,  // truncation
 ///   for one row, 2 for more); with BLAS, from ATLAS_TRANS_MP_OTF_BLAS rows (default 16: AMD Rome, T1279, fused as
 ///   fast as BLAS; half as many if BLAS multiplies in fp32) in tiles of ATLAS_TRANS_MP_OTF_TILE latitudes (default
 ///   32) multiplied by BLAS GEMM
+/// - "simd": the instruction set of the explicitly vectorised kernels (see SimdMP.h): "auto" (default, the CPU's
+///   best: "avx2" on x86-64 with AVX2/FMA, otherwise "baseline"), "avx2", "baseline" (vector extensions for the
+///   build's target: SSE2, NEON) or "scalar" (portable C++, the reference); ATLAS_TRANS_MP_SIMD sets the default
 /// - "legendre_tables" (sandbox): tables computed by "recurrence" (default, the recurrence of LegendreOnTheFly: 1.7x
 ///   faster; polynomials within ~n u of exact near the poles, as the tables are used alike) or "belousov"
 ///   (compute_legendre_polynomials: ~u)
@@ -419,11 +422,12 @@ private:
     std::vector<size_t> legendre_asym_begin_;
 
     bool legendre_tables_recurrence_{true};  // tables computed by the recurrence of LegendreOnTheFly (or Belousov's)
+    InstructionSet instruction_set_{InstructionSet::scalar};  // of the kernels (see SimdMP.h)
 
     // on-the-fly Legendre polynomials (sandbox)
     bool legendre_otf_{false};
     std::unique_ptr<LegendreOnTheFly> otf_;
-    LegendreOnTheFly::Blocking otf_blocking_;  // fused products
+    LegendreOnTheFly::Options otf_options_;    // fused products
     int otf_blas_rows_{16};                    // the fewest rows multiplied by BLAS in fp64 (if available)
     int otf_tile_{32};                         // latitudes per tile (BLAS)
 

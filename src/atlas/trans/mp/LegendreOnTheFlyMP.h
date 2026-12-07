@@ -13,6 +13,8 @@
 #include <cstddef>
 #include <vector>
 
+#include "atlas/trans/mp/SimdMP.h"
+
 namespace atlas {
 namespace trans::mp {
 
@@ -39,7 +41,7 @@ namespace trans::mp {
 ///
 /// P(m, m) can be below the fp64 range at high m near the poles: it is then kept scaled by 2^(900 e), and rescaled as
 /// the recurrence grows; values while e > 0 (below 2^-900) are zero. Latitudes are generated in groups (vector lanes,
-/// see VectorsMP.h; without vector extensions, latitude by latitude).
+/// on the instruction set of SimdMP.h; latitude by latitude with InstructionSet::scalar).
 ///
 /// Layouts, per zonal wavenumber m: polynomials split into symmetric (even n - m) and antisymmetric (odd n - m)
 /// parts, each in descending n, as the "mp" tables; spectra and Fourier coefficients with rows (real and imaginary
@@ -47,17 +49,18 @@ namespace trans::mp {
 class LegendreOnTheFly {
 public:
     /// fused products' blocking: rows per block (1 to 4), latitudes per block in vectors of 4 (1, 2 or 4; 0: by the
-    /// number of rows and the instruction set)
-    struct Blocking {
-        int rows = 4;
-        int nv   = 0;
+    /// number of rows and the instruction set); the instruction set of the kernels (default: the CPU's best)
+    struct Options {
+        int rows                      = 4;
+        int nv                        = 0;
+        InstructionSet instruction_set = detected_instruction_set();
     };
 
     /// @param truncation the polynomials' truncation
     /// @param nlats number of latitudes
     /// @param lats latitudes (radians) of the northern hemisphere (the southern follow by parity: P(m, n)(-x) =
     ///             (-1)^(n - m) P(m, n)(x)); u = 1 - x keeps its relative accuracy towards the pole
-    LegendreOnTheFly(int truncation, int nlats, const double lats[], const Blocking&);
+    LegendreOnTheFly(int truncation, int nlats, const double lats[], const Options&);
 
     int truncation() const { return trc_; }
 
@@ -95,7 +98,7 @@ private:
 
     int trc_;
     int nlats_;
-    Blocking blocking_;
+    Options options_;
     std::vector<double> u_;      // u = 1 - x, per latitude
     std::vector<double> alpha_;  // alpha(m, n), indexed as the spectral coefficients (from n = m)
     std::vector<double> w_;      // W(m, n), as alpha
