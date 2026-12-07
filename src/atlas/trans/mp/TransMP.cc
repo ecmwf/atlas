@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <functional>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -919,7 +920,7 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
             if (legendre_otf_) {
                 const double u = precision_ == Precision::fp32 ? std::numeric_limits<float>::epsilon() / 2.
                                                                : std::numeric_limits<double>::epsilon() / 2.;
-                otf_cut_negligible_latitudes(TransParameters(config).polar_cutoff(), u);
+                otf_cut_negligible_latitudes(TransParameters(config).polar_cutoff(), u, lats.data());
             }
             else if (precision_ == Precision::fp32) {
                 cut_negligible_latitudes(legendre_sym_fp32_, legendre_asym_fp32_,
@@ -1470,14 +1471,16 @@ void TransMP::cut_negligible_latitudes(const Value* sym, const Value* asym, cons
 
 // --------------------------------------------------------------------------------------------------------------------
 
-// as cut_negligible_latitudes, on the fly: the first non-negligible latitude per m found by bisection (the
-// polynomials of m grow away from the pole, up to the first non-negligible latitude)
-void TransMP::otf_cut_negligible_latitudes(const double cutoff, const double u) {
+// as cut_negligible_latitudes, on the fly: the first non-negligible latitude per m, by bisection if the latitudes
+// are ordered from the pole (the polynomials of m grow away from it, up to the first non-negligible latitude),
+// otherwise in turn from the first (as the tables: grids of other latitudes, e.g. regional ones south to north)
+void TransMP::otf_cut_negligible_latitudes(const double cutoff, const double u, const double lats[]) {
     if (cutoff == 0.) {
         return;
     }
     ATLAS_TRACE("Legendre negligible latitudes (on-the-fly)");
     const double noise = 10. * (truncation_ + 1) * std::numeric_limits<double>::epsilon() / 2.;
+    const bool from_pole = std::is_sorted(lats, lats + nlatsLeg_, std::greater<double>());
     std::vector<double> sym(num_n(truncation_ + 1, 0, true));
     std::vector<double> asym(num_n(truncation_ + 1, 0, false));
     for (int jm = 0; jm <= truncation_; jm++) {
@@ -1493,13 +1496,20 @@ void TransMP::otf_cut_negligible_latitudes(const double cutoff, const double u) 
         };
         idx_t lo = nlat0_[jm];
         idx_t hi = nlatsLegReduced_;
-        while (lo < hi) {
-            const idx_t mid = lo + (hi - lo) / 2;
-            if (negligible(mid)) {
-                lo = mid + 1;
+        if (from_pole) {
+            while (lo < hi) {
+                const idx_t mid = lo + (hi - lo) / 2;
+                if (negligible(mid)) {
+                    lo = mid + 1;
+                }
+                else {
+                    hi = mid;
+                }
             }
-            else {
-                hi = mid;
+        }
+        else {
+            while (lo < hi && negligible(lo)) {
+                ++lo;
             }
         }
         nlat0_[jm] = lo;
@@ -1546,9 +1556,9 @@ void TransMP::invtrans_legendre(const int nlats, const std::vector<SpectralField
     auto nasym_m = [this](int jm) { return num_n(truncation_ + 1, jm, false); };
     auto nrows_m = [nb_fields](int jm) { return nb_fields * (jm > 0 ? 2 : 1); };
 
-    // split, in descending n as the Legendre polynomials (see compute_legendre_polynomials); as "local", the
-    // coefficients are zero beyond the data truncation, and for m = truncation
-    // (each field stored up to its own truncation)
+    // split, in descending n as the Legendre polynomials (see compute_legendre_polynomials); coefficients beyond the
+    // data truncation are zero (each field stored up to its own truncation). Every m <= truncation is transformed (the
+    // formulation, as the IFS; "local" ignores m = truncation of scalars transformed without winds, not with them)
     auto split = [&](int jm, Value* sym, Value* asym) {
         const int n_imag = jm > 0 ? 2 : 1;
         for (int jn = truncation_ + 1; jn >= jm; jn--) {
@@ -1556,7 +1566,7 @@ void TransMP::invtrans_legendre(const int nlats, const std::vector<SpectralField
             for (int imag = 0; imag < n_imag; imag++) {
                 for (const auto& field : spectra) {
                     const int T = field.truncation;
-                    *out++ = jn > T || jm >= T
+                    *out++ = jn > T || jm > T
                                  ? Value(0)
                                  : static_cast<Value>(
                                        field[2 * (size_t((2 * T + 3 - jm) * jm / 2) + size_t(jn - jm)) + size_t(imag)]);
@@ -2397,8 +2407,7 @@ void TransMP::dirtrans_fourier(const int nlats, const StructuredGrid& g, const i
 
 // Direct (and adjoint) Legendre transform, per zonal wavenumber m: the hemispheres' Fourier coefficients combined
 // (symmetric: north + south, antisymmetric: north - south; direct: weighted), multiplied by the transposed
-// polynomials, and written to each field's coefficients (the inverse of invtrans_legendre's split; the adjoint of
-// the inverse transform leaves the coefficients it ignores, m = truncation of scalars, zero)
+// polynomials, and written to each field's coefficients (the inverse of invtrans_legendre's split)
 template <typename Value, typename Acc, typename SpValue>
 void TransMP::dirtrans_legendre(const int nlats, const Acc scl_fourier[],
                                 const std::vector<SpectralOutput<SpValue>>& spectra, const Direction direction) const {
@@ -2469,7 +2478,7 @@ void TransMP::dirtrans_legendre(const int nlats, const Acc scl_fourier[],
                 for (int jfld = 0; jfld < nb_fields; jfld++) {
                     const auto& field = spectra[jfld];
                     const int T       = field.truncation;
-                    if (jn <= T && (direct ? jm <= T : jm < T)) {
+                    if (jn <= T && jm <= T) {
                         field[2 * (size_t((2 * T + 3 - jm) * jm / 2) + size_t(jn - jm)) + size_t(imag)] =
                             static_cast<SpValue>(col[jfld + nb_fields * imag]);
                     }

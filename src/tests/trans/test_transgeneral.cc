@@ -57,6 +57,13 @@ namespace test {
 
 //-----------------------------------------------------------------------------
 
+// The backend of the transforms tested against the formulation (analytic spherical harmonics): "local" by default,
+// or ATLAS_TEST_TRANS_BACKEND (e.g. "mp": the formulation is that of any backend)
+std::string tested_backend() {
+    const char* backend = std::getenv("ATLAS_TEST_TRANS_BACKEND");
+    return backend != nullptr ? backend : "local";
+}
+
 struct AtlasTransEnvironment : public AtlasTestEnvironment {
     AtlasTransEnvironment(int argc, char* argv[]): AtlasTestEnvironment(argc, argv) {
 #if ATLAS_HAVE_TRANS
@@ -508,8 +515,8 @@ CASE("test_trans_vordiv_with_translib") {
     trans::Trans transIFS(g, trc, util::Config("type", "ectrans"));
     double rav = 0.;  // compute average rms error of trans library in rav
 #endif
-    trans::Trans transLocal1(g, trc, util::Config("type", "local"));
-    trans::Trans transLocal2(g, trc, util::Config("type", "local"));
+    trans::Trans transLocal1(g, trc, option::type(tested_backend()));
+    trans::Trans transLocal2(g, trc, option::type(tested_backend()));
     double rav1 = 0., rav2 = 0.;  // compute average rms errors of transLocal1 and transLocal2
 
     functionspace::Spectral spectral(trc);
@@ -658,12 +665,18 @@ CASE("test_trans_hires") {
     //    //std::string transTypes[1] = {"localopt2"};
     //#endif
     std::vector<util::Config> trans_configs;
-    std::vector<std::string> transTypes = {"local"};
+    std::vector<std::string> transTypes = {tested_backend()};
     if (trans::Trans::hasBackend("ectrans")) {
         transTypes.emplace_back("ectrans");
     }
+    // the dense linear algebra backends of each (others: as configured)
     std::map<std::string, std::vector<std::string>> backends{{"ectrans", {"lapack"}},
                                                              {"local", {"generic", "openmp", "eigen"}}};
+    for (const auto& type : transTypes) {
+        if (backends.count(type) == 0) {
+            backends[type] = {linalg::dense::current_backend().type()};
+        }
+    }
 
     //Domain testdomain =F ZonalBandDomain( {-90., 90.} );
     //Domain testdomain = ZonalBandDomain( {-.5, .5} );
@@ -784,6 +797,7 @@ CASE("test_trans_domain") {
         // causing a race condition.
         legcache += "-"+atlas::Library::instance().linalgFFTBackend();
     }
+    legcache += "-" + tested_backend();  // (as for each backend's test)
     int trc = 63;
     //Log::info() << "rgp1:" << std::endl;
     if (eckit::PathName(legcache+".bin").exists()) {
@@ -791,14 +805,14 @@ CASE("test_trans_domain") {
     }
     Trace t1(Here(), "translocal1 construction");
     trans::Trans transLocal1(global_grid, g1.domain(), trc,
-                             option::type("local") | option::write_legendre(legcache+".bin"));
+                             option::type(tested_backend()) | option::write_legendre(legcache+".bin"));
     t1.stop();
     //Log::info() << "rgp2:" << std::endl;
     trans::Cache cache;
     ATLAS_TRACE_SCOPE("Read cache") cache = trans::LegendreCache(legcache+".bin");
     Trace t2(Here(), "translocal2 construction");
     trans::Trans transLocal2(cache, global_grid, g2.domain(), trc,
-                             option::type("local") | option::write_legendre(legcache+"2.bin"));
+                             option::type(tested_backend()) | option::write_legendre(legcache+"2.bin"));
     //trans::Trans transLocal2( cache, g2, trc, option::type( "local" ) );
     //trans::Trans transLocal2( cache, g2, trc,
     //                          option::type( "local" ) | option::no_fft() );
@@ -985,10 +999,10 @@ CASE("test_trans_pole") {
 
     int trc = 2;
     Trace t1(Here(), "translocal1 construction");
-    trans::Trans transLocal1(global_grid1, g1.domain(), trc, option::type("local"));
+    trans::Trans transLocal1(global_grid1, g1.domain(), trc, option::type(tested_backend()));
     t1.stop();
     Trace t2(Here(), "translocal2 construction");
-    trans::Trans transLocal2(g2, trc, option::type("local"));
+    trans::Trans transLocal2(g2, trc, option::type(tested_backend()));
     t2.stop();
 
     double rav1 = 0., rav2 = 0.;  // compute average rms errors of transLocal1 and transLocal2
@@ -1175,11 +1189,11 @@ CASE("test_trans_southpole") {
 
     int trc = 8;
     Trace t1(Here(), "translocal1 construction");
-    trans::Trans transLocal1(global_grid1, g1.domain(), trc, option::type("local"));
+    trans::Trans transLocal1(global_grid1, g1.domain(), trc, option::type(tested_backend()));
     t1.stop();
     Trace t2(Here(), "translocal2 construction");
     //trans::Trans transLocal2( g2, trc, option::type( "local" ) );
-    trans::Trans transLocal2(global_grid2, g2.domain(), trc, option::type("local"));
+    trans::Trans transLocal2(global_grid2, g2.domain(), trc, option::type(tested_backend()));
     t2.stop();
 
     double rav1 = 0., rav2 = 0.;  // compute average rms errors of transLocal1 and transLocal2
@@ -1374,10 +1388,10 @@ CASE("test_trans_unstructured") {
     std::vector<double> rgp_analytic1(g.size());
     std::vector<double> rgp_analytic2(gu.size());
 
-    trans::Trans transLocal1(grid_global, testdomain, trc, option::type("local"));
+    trans::Trans transLocal1(grid_global, testdomain, trc, option::type(tested_backend()));
 
     // ATLAS-173 : This should also work with precompute = true, ans should give same.
-    trans::Trans transLocal2(gu, trc, option::type("local") | util::Config("precompute", false));
+    trans::Trans transLocal2(gu, trc, option::type(tested_backend()) | util::Config("precompute", false));
 
     int icase = 0;
     for (int ivar_in = 0; ivar_in < 3; ivar_in++) {         // vorticity, divergence, scalar

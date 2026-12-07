@@ -11,7 +11,8 @@
 // The "mp" spectral transforms against their formulation (see TransMPTestTools.h), in every configuration of the
 // Legendre polynomials (tables computed by the recurrence or by Belousov's method, or on the fly), working precision
 // (fp64, fp32) and instruction set of the kernels (the scalar reference, and the vector ones of the CPU, see SimdMP.h):
-// - inverse transforms: spherical harmonics, on regular and reduced Gaussian grids, global and cropped
+// - inverse transforms: spherical harmonics, on regular and reduced Gaussian grids, global and cropped; every m up
+//   to the truncation, scalars alone or with winds
 // - direct transforms: the coefficients of spherical harmonics (Gaussian quadrature, exact)
 // - winds: rotational and divergent flows of degree 1 (solid-body rotations, sources), inverse and direct
 // - round trips, spectral -> grid -> spectral, exact on regular Gaussian grids (scalars and winds)
@@ -176,6 +177,41 @@ CASE("inverse transforms: spherical harmonics, regular and reduced Gaussian grid
                 EXPECT(worst < c.tolerance);
             }
         }
+    }
+}
+
+CASE("inverse transforms: every m up to the truncation (m = T), scalars alone and with winds") {
+    // the harmonics of the highest zonal wavenumbers (T10: closed forms), the same whether winds are transformed too
+    const int Tm = 10;
+    std::vector<Harmonic> h;
+    for (int m = Tm - 2; m <= Tm; ++m) {
+        for (int n = m; n <= Tm; ++n) {
+            for (int imag = 0; imag < 2; ++imag) {
+                h.push_back({m, n, imag});
+            }
+        }
+    }
+    const int nb = int(h.size());
+    std::vector<double> sp(nb_spectral(Tm, nb), 0.);
+    for (int f = 0; f < nb; ++f) {
+        sp[spectral_index(Tm, h[f].m, h[f].n, h[f].imag, f, nb)] = 1.;
+    }
+    const std::vector<double> zero(nb_spectral(Tm, 1), 0.);
+    for (const auto& c : configurations()) {
+        const Trans trans(Grid("F16"), Tm, c.config);
+        const size_t ngp = size_t(trans.grid().size());
+        const auto ref   = harmonic_fields(trans.grid(), h);
+        const auto alone = invtrans(trans, sp, nb);
+        std::vector<double> with_winds((nb + 2) * ngp);
+        trans.invtrans(nb, sp.data(), 1, zero.data(), zero.data(), with_winds.data());
+        const std::vector<double> scalars(with_winds.begin() + long(2 * ngp), with_winds.end());
+        double worst = 0.;
+        for (int f = 0; f < nb; ++f) {
+            worst = std::max({worst, max_relative_difference(field(alone, f, nb), field(ref, f, nb)),
+                              max_relative_difference(field(scalars, f, nb), field(ref, f, nb))});
+        }
+        Log::info() << c.name << ": " << worst << std::endl;
+        EXPECT(worst < c.tolerance);
     }
 }
 
