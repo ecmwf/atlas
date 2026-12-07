@@ -312,7 +312,7 @@ private:
     void cut_negligible_latitudes(const Value* sym, const Value* asym, const double cutoff);
 
     // on-the-fly Legendre polynomials (sandbox)
-    void otf_cut_negligible_latitudes(const double cutoff, const double u);
+    void otf_cut_negligible_latitudes(const double cutoff, const double u, const double lats[]);
     bool otf_blas(const int nrows, const bool fp32) const;
 
     template <typename Value>

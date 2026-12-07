@@ -29,9 +29,15 @@ namespace test {
 
 //-----------------------------------------------------------------------------
 
+// The backend of the transforms and Legendre caches tested: "local" by default, or ATLAS_TEST_TRANS_BACKEND (e.g. "mp")
+std::string tested_backend() {
+    const char* backend = std::getenv("ATLAS_TEST_TRANS_BACKEND");
+    return backend != nullptr ? backend : "local";
+}
+
 struct AtlasTransEnvironment : public AtlasTestEnvironment {
     AtlasTransEnvironment(int argc, char* argv[]): AtlasTestEnvironment(argc, argv) {
-        trans::Trans::backend("local");
+        trans::Trans::backend(tested_backend());
         trans::Trans::config(option::warning(1));
     }
 };

@@ -51,12 +51,14 @@ size_t spectral_index(int T, int m, int n, int imag, int jfld, int nb_fields) {
     return size_t(jfld) + size_t(nb_fields) * (size_t(imag) + 2 * k);
 }
 
-// Random coefficients with amplitude decaying like 1/(n+1), roughly like atmospheric fields; m = 0 is real
+// Random coefficients with amplitude decaying like 1/(n+1), roughly like atmospheric fields; m = 0 is real; m = T
+// zero, for the comparisons with "local" (which ignores m = T of scalars transformed without winds; "mp" transforms
+// every m <= T, see test_trans_mp_formulation.cc)
 std::vector<double> random_spectra(int T, int nb_fields, unsigned seed = 1) {
     std::mt19937 gen(seed);
     std::uniform_real_distribution<double> dist(-1., 1.);
-    std::vector<double> sp(nb_spectral(T, nb_fields));
-    for (int m = 0; m <= T; ++m) {
+    std::vector<double> sp(nb_spectral(T, nb_fields), 0.);
+    for (int m = 0; m < T; ++m) {
         for (int n = m; n <= T; ++n) {
             for (int imag = 0; imag < 2; ++imag) {
                 for (int f = 0; f < nb_fields; ++f) {
