@@ -34,6 +34,8 @@ namespace trans::mp {
 /// coherently for all n, an error growing as n^2 near the poles). Against an extended precision recurrence at the same
 /// latitudes (T1279, all m, n and latitudes): max abs error 4e-11, rms 5e-14 (as P with fp64 coefficients:
 /// 4e-10, 3e-13). P(m, m) at each latitude is computed in double-double too, from sin^2(colatitude) = u (2 - u).
+/// The recurrence's rounding grows as ~n u near the poles for low m (T1279: 2e-12 relative), where Belousov's method
+/// (compute_legendre_polynomials) is accurate to ~u; the transforms' results are alike to their own rounding.
 ///
 /// P(m, m) can be below the fp64 range at high m near the poles: it is then kept scaled by 2^(900 e), and rescaled as
 /// the recurrence grows; values while e > 0 (below 2^-900) are zero. Latitudes are generated in groups (vector lanes,
@@ -53,7 +55,8 @@ public:
 
     /// @param truncation the polynomials' truncation
     /// @param nlats number of latitudes
-    /// @param lats latitudes (radians), of a hemisphere, from the pole
+    /// @param lats latitudes (radians) of the northern hemisphere (the southern follow by parity: P(m, n)(-x) =
+    ///             (-1)^(n - m) P(m, n)(x)); u = 1 - x keeps its relative accuracy towards the pole
     LegendreOnTheFly(int truncation, int nlats, const double lats[], const Blocking&);
 
     int truncation() const { return trc_; }
