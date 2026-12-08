@@ -71,18 +71,22 @@ int fourier_truncation(const int truncation,  // truncation
 /// - "fft": "FFTW" (default) or "pocketfft"
 /// - "precompute": unstructured grids, polynomials of all points precomputed (default false)
 /// - "write_legendre", "export_legendre", "write_fft", "warning": as "local"
-/// - "legendre" (sandbox): "table" (default) or "on-the-fly": the polynomials generated per zonal wavenumber as they
-///   are multiplied, instead of tables (see LegendreOnTheFly): fused with the products in registers, rows in blocks
-///   of ATLAS_TRANS_MP_OTF_BLOCK (default 4) by 4 ATLAS_TRANS_MP_OTF_NV latitudes (default 4 with AVX2, otherwise 4
-///   for one row, 2 for more); with BLAS, from ATLAS_TRANS_MP_OTF_BLAS rows (default 16: AMD Rome, T1279, fused as
-///   fast as BLAS; half as many if BLAS multiplies in fp32) in tiles of ATLAS_TRANS_MP_OTF_TILE latitudes (default
-///   32) multiplied by BLAS GEMM
+/// - "legendre": "on-the-fly" (default, unless given a Legendre cache) or "table" (default given a cache): the
+///   polynomials generated per zonal wavenumber as they are multiplied, instead of tables (see LegendreOnTheFly; no
+///   memory nor cache for them, faster than tables for up to 4-8 fields): fused with the products in registers, rows
+///   in blocks of ATLAS_TRANS_MP_OTF_BLOCK (default 4) by 4 ATLAS_TRANS_MP_OTF_NV latitudes (default 4 with AVX2,
+///   otherwise 4 for one row, 2 for more); with BLAS, from ATLAS_TRANS_MP_OTF_BLAS rows (default 16: AMD Rome, T1279,
+///   fused as fast as BLAS; half as many if BLAS multiplies in fp32) in tiles of ATLAS_TRANS_MP_OTF_TILE latitudes
+///   (default 32) multiplied by BLAS GEMM
 /// - "simd": the instruction set of the explicitly vectorised kernels (see SimdMP.h): "auto" (default, the CPU's
 ///   best: "avx2" on x86-64 with AVX2/FMA, otherwise "baseline"), "avx2", "baseline" (vector extensions for the
 ///   build's target: SSE2, NEON) or "scalar" (portable C++, the reference); ATLAS_TRANS_MP_SIMD sets the default
-/// - "legendre_tables" (sandbox): tables computed by "recurrence" (default, the recurrence of LegendreOnTheFly: 1.7x
-///   faster; polynomials within ~n u of exact near the poles, as the tables are used alike) or "belousov"
-///   (compute_legendre_polynomials: ~u)
+/// - "legendre_tables": the tables (and Legendre caches) computed by "recurrence" (default, the recurrence of
+///   LegendreOnTheFly: 1.7x faster; polynomials within ~n u of exact near the poles, the transforms alike to their
+///   rounding) or "belousov" (compute_legendre_polynomials, as "local": ~u)
+/// - the environment sets the defaults of "legendre", "legendre_tables" and "simd" (ATLAS_TRANS_MP_LEGENDRE,
+///   ATLAS_TRANS_MP_LEGENDRE_TABLES, ATLAS_TRANS_MP_SIMD; tests and benchmarks), and tunes the on-the-fly products
+///   (ATLAS_TRANS_MP_OTF_BLOCK, _NV, _BLAS, _TILE, as above)
 ///
 /// Direct transforms (Gaussian quadrature, with the Legendre tables and products of the inverse transforms):
 /// - "dirtrans_accumulation": precision fp32, "fp64" (default: the products of the fp32 polynomials accumulated in
@@ -311,7 +315,7 @@ private:
     template <typename Value>
     void cut_negligible_latitudes(const Value* sym, const Value* asym, const double cutoff);
 
-    // on-the-fly Legendre polynomials (sandbox)
+    // on-the-fly Legendre polynomials
     void otf_cut_negligible_latitudes(const double cutoff, const double u, const double lats[]);
     bool otf_blas(const int nrows, const bool fp32) const;
 
@@ -424,7 +428,7 @@ private:
     bool legendre_tables_recurrence_{true};  // tables computed by the recurrence of LegendreOnTheFly (or Belousov's)
     InstructionSet instruction_set_{InstructionSet::scalar};  // of the kernels (see SimdMP.h)
 
-    // on-the-fly Legendre polynomials (sandbox)
+    // on-the-fly Legendre polynomials
     bool legendre_otf_{false};
     std::unique_ptr<LegendreOnTheFly> otf_;
     LegendreOnTheFly::Options otf_options_;    // fused products

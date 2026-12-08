@@ -140,7 +140,7 @@ CASE("Legendre polynomials: closed forms (the definition), degrees up to 10, pol
             }
         }
         Log::info() << g.name << ": max abs difference " << worst << std::endl;
-        EXPECT(worst < 1.e-12);  // |P| <= sqrt(2n + 1) < 5
+        EXPECT(worst < 1.e-12);  // either's rounding, |P| <= sqrt(2n + 1) < 5 (1e-13)
     }
 }
 
@@ -214,7 +214,7 @@ CASE("Legendre polynomials: orthonormal under Gaussian quadrature, every m, n, n
             }
         }
         Log::info() << g.name << " T" << T << ": max |G - I| " << worst << std::endl;
-        EXPECT(worst < 1.e-12);
+        EXPECT(worst < 1.e-12);  // the products' and the quadrature's rounding (2e-14, either)
     }
 }
 
@@ -375,6 +375,7 @@ CASE("LegendreOnTheFly: products as the products of its polynomials, any rows, l
             for (int m : {0, 1, 17, 150, 254, 255}) {
                 for (const auto& [lat0, nb] : std::vector<std::pair<int, int>>{{0, nl}, {0, 1}, {3, 13}, {5, 37}}) {
                     for (int nrows : {1, 2, 3, 5, 8, 11, 40}) {
+                        // the sums' order (fp64: 3e-16), the working precision's rounding (fp32: 6e-8)
                         check_products<double>(otf, m, lat0, nb, nrows, 1.e-14, worst64);
                         check_products<float>(otf, m, lat0, nb, nrows, 1.e-6, worst32);
                     }
@@ -476,9 +477,9 @@ CASE("Legendre products with tables: every instruction set as the scalar impleme
         }
         Log::info() << simd << ": max relative difference " << fp64 << " (fp64), " << fp32 << " (fp32), " << mixed
                     << " (fp32 polynomials, fp64 sums)" << std::endl;
-        EXPECT(fp64 < 1.e-15);
-        EXPECT(fp32 < 1.e-6);
-        EXPECT(mixed < 1.e-15);
+        EXPECT(fp64 < 1.e-15);   // the sums' order (4e-17)
+        EXPECT(fp32 < 1.e-6);    // (2e-8)
+        EXPECT(mixed < 1.e-15);  // (fp64 sums: 0)
     }
 }
 
