@@ -567,16 +567,18 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
     }
 
     {
-        // (sandbox: the environment sets the defaults, to run tests and benchmarks)
+        // (the environment sets the defaults of some options, ATLAS_TRANS_MP_<OPTION>: to run tests and benchmarks)
         auto option = [&config](const std::string& key, const char* env, const std::string& value) {
             const char* e = std::getenv(env);
-            return config.getString(key, e != nullptr ? e : value);
+            return config.getString(key, e != nullptr && *e != '\0' ? e : value);
         };
         auto number = [](const char* env, int value) {
             const char* e = std::getenv(env);
-            return e != nullptr ? std::atoi(e) : value;
+            return e != nullptr && *e != '\0' ? std::atoi(e) : value;
         };
-        const auto legendre = option("legendre", "ATLAS_TRANS_MP_LEGENDRE", "table");
+        // on the fly, unless given a Legendre cache (of tables)
+        const auto legendre =
+            option("legendre", "ATLAS_TRANS_MP_LEGENDRE", legendre_cache_ != nullptr ? "table" : "on-the-fly");
         if (legendre != "table" && legendre != "on-the-fly") {
             ATLAS_THROW_EXCEPTION("TransMP: legendre \"" << legendre << "\" not supported: table or on-the-fly");
         }
@@ -586,7 +588,7 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
                                                                 << "\" not supported: recurrence or belousov");
         }
         legendre_tables_recurrence_ = tables == "recurrence";
-        // (Legendre caches are of tables)
+        // (Legendre caches are of tables, so writing or exporting one requires them)
         legendre_otf_ = legendre == "on-the-fly" && not TransParameters(config).export_legendre() &&
                         TransParameters(config).write_legendre().empty();
         otf_blas_rows_      = number("ATLAS_TRANS_MP_OTF_BLAS", otf_blas_rows_);

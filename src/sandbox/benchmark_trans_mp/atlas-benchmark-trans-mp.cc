@@ -195,9 +195,9 @@ int Tool::execute(const Args& args) {
 
     auto start = clock_type::now();
     trans::Cache cache;
-    // (on the fly, sandbox: no tables, so no cache of them)
+    // a Legendre cache (of tables) for "local", and for "mp" if it is to use tables (its default: on the fly)
     const char* legendre = std::getenv("ATLAS_TRANS_MP_LEGENDRE");
-    if (legendre == nullptr || std::string(legendre) != "on-the-fly") {
+    if (backend != "mp" || (legendre != nullptr && std::string(legendre) == "table")) {
         ATLAS_TRACE_SCOPE("Legendre cache") {
             cache = trans::LegendreCacheCreator(global, T, config).create();
         }
