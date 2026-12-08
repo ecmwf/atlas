@@ -290,3 +290,19 @@ ref = "develop"
 [[trigger-downstream]]
 repo = "ecmwf/multio"
 ref = "develop"
+
+[[trigger-downstream]]
+repo = "ecmwf/plume"
+ref = "develop"
+
+[[trigger-downstream]]
+repo = "ecmwf/plume-plugin-axe"
+ref = "develop"
+
+[[trigger-downstream]]
+repo = "ecmwf/plume-plugin-extreme-events"
+ref = "develop"
+
+[[trigger-downstream]]
+repo = "ecmwf/plume-plugin-wind-farm"
+ref = "develop"
