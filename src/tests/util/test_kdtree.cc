@@ -134,13 +134,14 @@ static std::array<idx_t, 7>& test_payloads() {
     return payloads;
 }
 
-// The payloads of a search result (nearest first), those as near (to rounding) by payload: the k-d tree leaves the
-// order of equally near points to its implementation, so it differs between eckit versions and standard libraries
+// The payloads of a search result (nearest first), those as near (to rounding) by payload: the order of equally near
+// points from the k-d tree differs between eckit versions and standard libraries
 // (O32 points 759 and 761, 841 and 843 are mirror images about the 180 meridian)
-std::vector<idx_t> by_distance(const IndexKDTree::ValueList& list) {
+std::vector<idx_t> payloads_in_reproducible_order(const IndexKDTree::ValueList& list) {
     constexpr double EPS = 1.e-12;  // relative difference of distances as near (to rounding)
 
     std::vector<std::pair<double, idx_t>> values;
+    values.reserve(list.size());
 
     for (const auto& value : list) {
         double distance = value.distance();
@@ -153,6 +154,7 @@ std::vector<idx_t> by_distance(const IndexKDTree::ValueList& list) {
     std::sort(values.begin(), values.end());  // by distance, then by payload
 
     std::vector<idx_t> payloads;
+    payloads.reserve(values.size());
     for (const auto& value : values) {
         payloads.push_back(value.second);
     }
@@ -202,7 +204,7 @@ CASE("test kdtree") {
     EXPECT_NO_THROW(search.closestPoint(PointLonLat{180., 45.}));
     // ...
     // Search 4 nearest neighbours (k=4), sorted by shortest distance
-    auto neighbours          = by_distance(search.closestPoints(PointLonLat{180., 45.}, 4));
+    auto neighbours          = payloads_in_reproducible_order(search.closestPoints(PointLonLat{180., 45.}, 4));
     auto expected_neighbours = std::vector<idx_t>{760, 842, 759, 761};
     EXPECT_EQ(neighbours, expected_neighbours);
 }
@@ -281,14 +283,15 @@ CASE("test closestPoint") {
 }
 
 CASE("test closestPoints") {
-    auto neighbours          = by_distance(search().closestPoints(PointLonLat{180., 45.}, 4));
+    auto neighbours          = payloads_in_reproducible_order(search().closestPoints(PointLonLat{180., 45.}, 4));
     auto expected_neighbours = std::vector<idx_t>{760, 842, 759, 761};
     EXPECT_EQ(neighbours, expected_neighbours);
 }
 
 CASE("test closestPointsWithinRadius") {
     double km                = 1000. * radius() / util::Earth::radius();
-    auto neighbours          = by_distance(search().closestPointsWithinRadius(PointLonLat{180., 45.}, 500 * km));
+    auto neighbours =
+        payloads_in_reproducible_order(search().closestPointsWithinRadius(PointLonLat{180., 45.}, 500 * km));
     auto expected_neighbours = std::vector<idx_t>{760, 842, 759, 761, 841, 843, 682};
     EXPECT_EQ(neighbours, expected_neighbours);
 }
@@ -312,14 +315,14 @@ CASE("test compatibility with external eckit KDTree") {
     // Usage in External world
     {
         auto neighbours        = external_kdtree->kNearestNeighbours(make_xyz({180., 45.}), 4);
-        auto payloads          = by_distance(IndexKDTree::ValueList(neighbours));
+        auto payloads          = payloads_in_reproducible_order(IndexKDTree::ValueList(neighbours));
         auto expected_payloads = std::vector<idx_t>{760, 842, 759, 761};
         EXPECT_EQ(payloads, expected_payloads);
     }
 
     // Usage in Atlas world
     {
-        auto payloads          = by_distance(search.closestPoints(PointLonLat{180., 45.}, 4));
+        auto payloads          = payloads_in_reproducible_order(search.closestPoints(PointLonLat{180., 45.}, 4));
         auto expected_payloads = std::vector<IndexKDTree::Payload>{760, 842, 759, 761};
         EXPECT_EQ(payloads, expected_payloads);
     }
@@ -349,8 +352,10 @@ CASE("test kdtree with configured geometry") {
 
     double km_unit                = 1000. / util::Earth::radius();
     double km_earth               = 1000.;
-    auto neighbours_unit  = by_distance(search_unit.closestPointsWithinRadius(PointLonLat{180., 45.}, 500 * km_unit));
-    auto neighbours_earth = by_distance(search_earth.closestPointsWithinRadius(PointLonLat{180., 45.}, 500 * km_earth));
+    auto neighbours_unit =
+        payloads_in_reproducible_order(search_unit.closestPointsWithinRadius(PointLonLat{180., 45.}, 500 * km_unit));
+    auto neighbours_earth =
+        payloads_in_reproducible_order(search_earth.closestPointsWithinRadius(PointLonLat{180., 45.}, 500 * km_earth));
 
     auto expected_neighbours = std::vector<idx_t>{760, 842, 759, 761, 841, 843, 682};
 
