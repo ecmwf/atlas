@@ -134,29 +134,46 @@ platform = "ubuntu-24.04"
 [matrix.build]
 triggers = ["upstream-change", "rebuild-request"]
 
-# HPC off along with the ARC runners (hpc-submit): lanes disabled until they are back.
-# [matrix.build-hpc.defaults]
-# job-script = "./.ci/build.sh.j2"
-# cxx-compiler = "g++-8"
-# fortran-compiler = "gfortran-8"
-# build-type = "RelWithDebInfo"
-# runs-on = "hpc-submit"
-# container = "eccr.ecmwf.int/private-ci-images/ubuntu24.04-internal-tools:latest"
-# site = "hpc-batch"
-# platform = "hpc-atos-gnu"
-# # gcc/old, not a version number: as of now gives you 8.5.0
-# # `module avail gcc` lists no 8.5.0 to pin directly.
-# modules = ["load prgenv/gnu", "unload gcc", "load gcc/old", "load cmake", "load ninja", "load python3/3.12.9-01"]
-# c-compiler-binary = "gcc"
-# cxx-compiler-binary = "g++"
-# fortran-compiler-binary = "gfortran"
-# time = "01:30:00"
-# # ecbuild sets no ctest PROCESSORS, so an `srun -n 16` test takes one -j slot like a serial one.
-# # Half the CPUs as slots leaves room for the larger srun steps instead of making them wait.
-# ctest-args = '-j "$(( jobs / 2 ))"'
+[matrix.build-hpc.defaults]
+job-script = "./.ci/build.sh.j2"
+cxx-compiler = "g++-8"
+fortran-compiler = "gfortran-8"
+build-type = "RelWithDebInfo"
+runs-on = "hpc"
+container = "eccr.ecmwf.int/private-ci-images-atos-citester/ubuntu24.04-hpc-runner:latest"
+site = "hpc-batch"
+platform = "hpc-atos-gnu"
+# gcc/old, not a version number: as of now gives you 8.5.0
+# `module avail gcc` lists no 8.5.0 to pin directly.
+modules = ["load prgenv/gnu", "unload gcc", "load gcc/old", "load cmake", "load ninja", "load python3/3.12.9-01", "load aec/1.1.6"]
+c-compiler-binary = "gcc"
+cxx-compiler-binary = "g++"
+fortran-compiler-binary = "gfortran"
+time = "01:30:00"
+options = ""
+# ecbuild sets no ctest PROCESSORS, so an `srun -n 16` test takes one -j slot like a serial one.
+# Half the CPUs as slots leaves room for the larger srun steps instead of making them wait.
+ctest-args = '-j "$(( jobs / 2 ))"'
 
-# [[matrix.build-hpc.include]]
-# options = ""
+[[matrix.build-hpc.include]]
+
+[[matrix.build-hpc.include]]
+cxx-compiler = "icpc-2023.2.0"
+fortran-compiler = "ifort-2023.2.0"
+platform = "hpc-atos-intel"
+modules = ["load prgenv/intel", "unload intel", "load intel/2023.2.0", "load cmake", "load ninja", "load python3/3.12.9-01", "load aec/1.1.6"]
+c-compiler-binary = "icc"
+cxx-compiler-binary = "icpc"
+fortran-compiler-binary = "ifort"
+
+[[matrix.build-hpc.include]]
+cxx-compiler = "icpx-2025.3.1"
+fortran-compiler = "ifx-2025.3.1"
+platform = "hpc-atos-intel"
+modules = ["load prgenv/intel-llvm", "unload intel", "load intel/2025.3.1", "load cmake", "load ninja", "load python3/3.12.9-01", "load aec/1.1.6"]
+c-compiler-binary = "icx"
+cxx-compiler-binary = "icpx"
+fortran-compiler-binary = "ifx"
 
 # [[matrix.build-hpc.include]]
 # options = "mpi"
@@ -228,10 +245,10 @@ triggers = ["upstream-change", "rebuild-request"]
 # mem = "256GB"
 # ssdtmp = ""
 
-# [matrix.build-hpc]
-# execution = "hpc-atos"
-# container-credentials = true
-# triggers = ["upstream-change", "rebuild-request"]
+[matrix.build-hpc]
+execution = "hpc-atos"
+container-credentials = "ECCR_PULL_ATOS_CITESTER"
+triggers = ["upstream-change", "rebuild-request"]
 
 [packages.atlas-rust]
 compiler-inputs = ["cxx-compiler", "rust-compiler"]
