@@ -100,11 +100,14 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
+      statuses: write
     outputs:
       run: ${{ steps.gate.outputs.run }}
     steps:
       - id: gate
         uses: ecmwf/ci-infrastructure/actions/hpc-gate@main
+        with:
+          enabled: ${{ vars.HPC_CI_ENABLED }}
 
   wait-build-hpc:
     needs: [ci-approval, resolve, rebuild-producers, hpc-gate]
