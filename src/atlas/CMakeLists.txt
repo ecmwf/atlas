@@ -617,6 +617,17 @@ trans/local/VorDivToUVLocal.h
 trans/local/VorDivToUVLocal.cc
 trans/local/LegendreCacheCreatorLocal.h
 trans/local/LegendreCacheCreatorLocal.cc
+trans/mp/TransMP.h
+trans/mp/TransMP.cc
+trans/mp/LegendrePolynomialsMP.h
+trans/mp/LegendrePolynomialsMP.cc
+trans/mp/LegendreOnTheFlyMP.h
+trans/mp/LegendreOnTheFlyMP.cc
+trans/mp/LegendreProductsMP.h
+trans/mp/LegendreProductsMP.cc
+trans/mp/SimdMP.h
+trans/mp/LegendreCacheCreatorMP.h
+trans/mp/LegendreCacheCreatorMP.cc
 trans/detail/TransFactory.h
 trans/detail/TransFactory.cc
 trans/detail/TransImpl.h
@@ -1033,6 +1044,7 @@ ecbuild_add_library( TARGET atlas
     $<${atlas_HAVE_ACC}:atlas_acc_support>
     ${CGAL_LIBRARIES}
     ${FFTW_LIBRARIES}
+    ${ATLAS_BLAS_LIBRARIES}
     ${PROJ_LIBRARIES}
     ${QHULL_LIBRARIES}
 

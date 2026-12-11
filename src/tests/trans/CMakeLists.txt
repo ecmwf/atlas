@@ -103,3 +103,61 @@ ecbuild_add_test( TARGET atlas_test_trans_localcache
   CONDITION atlas_HAVE_ATLAS_TRANS
 )
 
+# the general tests (against the formulation, and of the caches) with the "mp" backend: on the fly (its default), and
+# tables
+ecbuild_add_test( TARGET atlas_test_transgeneral_mp
+  SOURCES   test_transgeneral.cc
+  LIBS      atlas
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT} ATLAS_TEST_TRANS_BACKEND=mp
+  CONDITION atlas_HAVE_ATLAS_TRANS
+)
+
+ecbuild_add_test( TARGET atlas_test_transgeneral_mp_tables
+  SOURCES   test_transgeneral.cc
+  LIBS      atlas
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT} ATLAS_TEST_TRANS_BACKEND=mp ATLAS_TRANS_MP_LEGENDRE=table
+  CONDITION atlas_HAVE_ATLAS_TRANS
+)
+
+ecbuild_add_test( TARGET atlas_test_trans_localcache_mp
+  SOURCES   test_trans_localcache.cc
+  LIBS      atlas
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT} ATLAS_TEST_TRANS_BACKEND=mp
+  CONDITION atlas_HAVE_ATLAS_TRANS
+)
+
+
+ecbuild_add_test( TARGET atlas_test_trans_mp
+  SOURCES   test_trans_mp.cc
+  LIBS      atlas
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
+  CONDITION atlas_HAVE_ATLAS_TRANS
+)
+
+ecbuild_add_test( TARGET atlas_test_trans_mp_dirtrans
+  SOURCES   test_trans_mp_dirtrans.cc
+  LIBS      atlas
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
+  CONDITION atlas_HAVE_ATLAS_TRANS
+)
+
+ecbuild_add_test( TARGET atlas_test_trans_mp_tables
+  SOURCES   test_trans_mp_tables.cc
+  LIBS      atlas
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
+  CONDITION atlas_HAVE_ATLAS_TRANS
+)
+
+ecbuild_add_test( TARGET atlas_test_trans_mp_legendre
+  SOURCES   test_trans_mp_legendre.cc TransMPTestTools.h
+  LIBS      atlas
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
+  CONDITION atlas_HAVE_ATLAS_TRANS
+)
+
+ecbuild_add_test( TARGET atlas_test_trans_mp_formulation
+  SOURCES   test_trans_mp_formulation.cc TransMPTestTools.h
+  LIBS      atlas
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
+  CONDITION atlas_HAVE_ATLAS_TRANS
+)

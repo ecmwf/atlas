@@ -184,6 +184,15 @@ public:
                           const double divergence_spectra[], double gp_fields[],
                           const eckit::Configuration& = util::NoConfig()) const override;
 
+    /// Fields held separately (one pointer per field): interlaced and split, the grid points of this task (with
+    /// option global, of the globe on the first task)
+    virtual void invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], const int nb_vordiv_fields,
+                          const double* const vorticity_spectra[], const double* const divergence_spectra[],
+                          double* const gp_fields[], const eckit::Configuration& = util::NoConfig()) const override;
+
+    // TransImpl's overload of scalar fields only (through the above), not hidden
+    using TransImpl::invtrans;
+
 
     /*!
  * @brief invtrans_adj
@@ -238,6 +247,14 @@ public:
  */
     virtual void dirtrans(const int nb_fields, const double wind_fields[], double vorticity_spectra[],
                           double divergence_spectra[], const eckit::Configuration& = util::NoConfig()) const override;
+
+    /// Fields held separately (one pointer per field): interlaced and split, as invtrans of fields held separately
+    virtual void dirtrans(const int nb_scalar_fields, const int nb_vordiv_fields, const double* const gp_fields[],
+                          double* const scalar_spectra[], double* const vorticity_spectra[],
+                          double* const divergence_spectra[], const eckit::Configuration& = util::NoConfig()) const override;
+
+    // TransImpl's overload of scalar fields only (through the above), not hidden
+    using TransImpl::dirtrans;
 
     // implementations
 
