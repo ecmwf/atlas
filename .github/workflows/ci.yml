@@ -63,7 +63,7 @@ jobs:
           client-id: ${{ vars.CI_READER_APP_CLIENT_ID }}
           private-key: ${{ secrets.CI_READER_APP_PRIVATE_KEY }}
           repositories: atlas,ecbuild,eckit,fckit,stack-dependencies
-          permissions: contents:read actions:read
+          permissions: contents:read actions:read pull-requests:read
       - uses: ecmwf/ci-infrastructure/actions/checkout-under-test@main
         with:
           persist-credentials: false
