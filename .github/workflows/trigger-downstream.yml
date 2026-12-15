@@ -324,7 +324,7 @@ jobs:
 
   hermes_server:
     name: hermes-server
-    needs: [ci-approval, context, label-gate, validate, resolve, mir]
+    needs: [ci-approval, context, label-gate, validate, resolve, mars_client_cpp]
     runs-on: ubuntu-latest
     steps:
       - id: mint
@@ -348,7 +348,35 @@ jobs:
           token: ${{ steps.mint.outputs.token }}
           artifact-names: ''
           wait-for-run-conclusion: 'true'
-    if: ${{ needs['label-gate'].outputs.run == 'true' && (needs['label-gate'].outputs.depth == 'all' || needs['label-gate'].outputs.depth >= 2) && !contains(needs['label-gate'].outputs.quarantined, ',hermes-server,') }}
+    if: ${{ needs['label-gate'].outputs.run == 'true' && (needs['label-gate'].outputs.depth == 'all' || needs['label-gate'].outputs.depth >= 3) && !contains(needs['label-gate'].outputs.quarantined, ',hermes-server,') }}
+
+  mars_client_cpp:
+    name: mars-client-cpp
+    needs: [ci-approval, context, label-gate, validate, resolve, mir]
+    runs-on: ubuntu-latest
+    steps:
+      - id: mint
+        uses: ecmwf/ci-infrastructure/actions/mint-token@main
+        with:
+          client-id: ${{ vars.CI_DISPATCHER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CI_DISPATCHER_APP_PRIVATE_KEY }}
+          repositories: mars-client-cpp
+          permissions: actions:write
+      - name: Dispatch mars-client-cpp (private consumer)
+        uses: ecmwf/ci-infrastructure/actions/dispatch-and-wait@main
+        with:
+          consumer-repo: ecmwf/mars-client-cpp
+          ref: develop
+          from-repo: ${{ github.repository }}
+          from-sha: ${{ needs.context.outputs.head-sha }}
+          from-jobs: '["atlas/build"]'
+          branch: ${{ needs.context.outputs.head-branch }}
+          fallback-ref: develop
+          pin: ${{ needs.resolve.outputs.pins }}
+          token: ${{ steps.mint.outputs.token }}
+          artifact-names: ''
+          wait-for-run-conclusion: 'true'
+    if: ${{ needs['label-gate'].outputs.run == 'true' && (needs['label-gate'].outputs.depth == 'all' || needs['label-gate'].outputs.depth >= 2) && !contains(needs['label-gate'].outputs.quarantined, ',mars-client-cpp,') }}
 
   mir:
     name: mir
@@ -432,6 +460,7 @@ jobs:
       - validate
       - atlas_orca
       - hermes_server
+      - mars_client_cpp
       - mir
       - multio
       - pgen
@@ -445,7 +474,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           state=success
-          for r in ${{ needs.validate.result }} ${{ needs.atlas_orca.result }} ${{ needs.hermes_server.result }} ${{ needs.mir.result }} ${{ needs.multio.result }} ${{ needs.pgen.result }}; do
+          for r in ${{ needs.validate.result }} ${{ needs.atlas_orca.result }} ${{ needs.hermes_server.result }} ${{ needs.mars_client_cpp.result }} ${{ needs.mir.result }} ${{ needs.multio.result }} ${{ needs.pgen.result }}; do
             if [ "$r" = failure ] || [ "$r" = cancelled ]; then
               state=failure
             fi
