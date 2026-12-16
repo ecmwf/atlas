@@ -131,7 +131,7 @@ jobs:
           name: sareport
           path: reports_html
   preview-publish:
-    if: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
+    if: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository }}
     needs: build
     permissions:
       contents: read
@@ -147,7 +147,7 @@ jobs:
     secrets:
       sites-token: ${{ secrets.ECMWF_SITES_TOKEN }}
   preview-unpublish:
-    if: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' }}
+    if: ${{ github.event_name == 'pull_request' && github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository }}
     uses: ecmwf/reusable-workflows/.github/workflows/pr-preview-unpublish.yml@main
     with:
       space: docs
