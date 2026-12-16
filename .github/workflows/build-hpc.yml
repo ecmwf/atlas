@@ -1,31 +1,179 @@
 name: build-hpc
 
-# Controls when the action will run
 on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: >-
+          What to build: empty for the selected branch; a branch, tag or SHA; owner/repo@ref for a fork;
+          #PR or #PR@ref for a pull request (posts a ci-hpc/manual status)
+        required: false
+        type: string
+      dependencies:
+        description: >-
+          Dependency overrides as [owner/]name@ref, separated by spaces or commas, e.g. "eckit@1.28.0 myfork/fckit@feature/x".
+          Others use develop of ecmwf/ecbuild, ecmwf/eckit, ecmwf/fckit, ecmwf-ifs/fiat and ecmwf-ifs/ectrans
+        required: false
+        type: string
 
-  # Trigger the workflow on all pushes to main and develop, except on tag creation
-  push:
-    branches:
-    - main
-    - develop
-    - ci
-    tags-ignore:
-    - '**'
+permissions:
+  contents: read
 
-  # Trigger the workflow on all pull requests
-  pull_request: ~
-
-  # Allow workflow to be dispatched on demand
-  workflow_dispatch: ~
-
-env:
-  ATLAS_TOOLS: ${{ github.workspace }}/tools
-  CTEST_PARALLEL_LEVEL: 1
-  CACHE_SUFFIX: v1        # Increase to force new cache to be created
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.source || github.ref_name }}
+  cancel-in-progress: true
 
 jobs:
+  resolve-source:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.source.outputs.pr }}
+      repository: ${{ steps.source.outputs.repository }}
+      sha: ${{ steps.source.outputs.sha }}
+      ecbuild-repository: ${{ steps.source.outputs.ecbuild-repository }}
+      ecbuild-sha: ${{ steps.source.outputs.ecbuild-sha }}
+      eckit-repository: ${{ steps.source.outputs.eckit-repository }}
+      eckit-sha: ${{ steps.source.outputs.eckit-sha }}
+      fckit-repository: ${{ steps.source.outputs.fckit-repository }}
+      fckit-sha: ${{ steps.source.outputs.fckit-sha }}
+      fiat-repository: ${{ steps.source.outputs.fiat-repository }}
+      fiat-sha: ${{ steps.source.outputs.fiat-sha }}
+      ectrans-repository: ${{ steps.source.outputs.ectrans-repository }}
+      ectrans-sha: ${{ steps.source.outputs.ectrans-sha }}
+    steps:
+      - name: Resolve source and dependencies
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ inputs.source }}
+          DEPENDENCIES: ${{ inputs.dependencies }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*" >&2; exit 1; }
+          valid_repo() { [[ "$1" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; }
+          valid_ref() { [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9._/+-]*$ ]] && git check-ref-format --allow-onelevel "$1"; }
+          # Resolves a branch, tag or (short) SHA to a full commit SHA.
+          resolve() {
+            local sha
+            sha="$(gh api "repos/$1/commits/$(jq -rn --arg ref "$2" '$ref | @uri')" --jq .sha)" ||
+              fail "Could not resolve '$2' in $1."
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "Could not resolve '$2' in $1 to a commit."
+            printf '%s' "$sha"
+          }
+
+          pr=""
+          case "$SOURCE" in
+            "")
+              repository="$GITHUB_REPOSITORY"
+              sha="$GITHUB_SHA" ;;
+            \#*)
+              spec="${SOURCE#\#}"
+              pr="${spec%%@*}"
+              [[ "$pr" =~ ^[1-9][0-9]*$ ]] || fail "Use #PR or #PR@ref, e.g. #496."
+              data="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr")" || fail "Could not find PR #$pr."
+              repository="$(jq -er '.head.repo.full_name | select(type == "string" and length > 0)' <<< "$data")" ||
+                fail "The source repository of PR #$pr is no longer available."
+              if [[ "$spec" == *@* ]]; then
+                ref="${spec#*@}"
+                valid_ref "$ref" || fail "Invalid ref in '$SOURCE'."
+                sha="$(resolve "$repository" "$ref")"
+              else
+                sha="$(jq -er '.head.sha' <<< "$data")"
+              fi ;;
+            *@*)
+              repository="${SOURCE%%@*}"
+              ref="${SOURCE#*@}"
+              valid_repo "$repository" || fail "Use owner/repo@ref for a fork, e.g. myfork/atlas@feature/x."
+              valid_ref "$ref" || fail "Invalid ref in '$SOURCE'."
+              sha="$(resolve "$repository" "$ref")" ;;
+            *)
+              repository="$GITHUB_REPOSITORY"
+              valid_ref "$SOURCE" || fail "Invalid branch, tag or SHA '$SOURCE'."
+              sha="$(resolve "$repository" "$SOURCE")" ;;
+          esac
+
+          names=(ecbuild eckit fckit fiat ectrans)
+          declare -A dep_repo=([ecbuild]=ecmwf/ecbuild [eckit]=ecmwf/eckit [fckit]=ecmwf/fckit [fiat]=ecmwf-ifs/fiat [ectrans]=ecmwf-ifs/ectrans)
+          declare -A dep_ref=() seen=()
+          read -r -a entries <<< "${DEPENDENCIES//,/ }"
+          for entry in "${entries[@]}"; do
+            [[ "$entry" =~ ^(([A-Za-z0-9_.-]+)/)?([A-Za-z0-9_.-]+)@(.+)$ ]] ||
+              fail "Invalid dependency '$entry'; use [owner/]name@ref."
+            owner="${BASH_REMATCH[2]}" name="${BASH_REMATCH[3]}" ref="${BASH_REMATCH[4]}"
+            [[ -n "${dep_repo[$name]:-}" ]] || fail "Unknown dependency '$name'; expected one of: ${names[*]}."
+            [[ -z "${seen[$name]:-}" ]] || fail "Dependency '$name' is given more than once."
+            valid_ref "$ref" || fail "Invalid ref in dependency '$entry'."
+            seen[$name]=1
+            dep_ref[$name]="$ref"
+            if [[ -n "$owner" ]]; then dep_repo[$name]="$owner/$name"; fi
+          done
+
+          {
+            echo "pr=$pr"
+            echo "repository=$repository"
+            echo "sha=$sha"
+          } >> "$GITHUB_OUTPUT"
+          commit_url="$GITHUB_SERVER_URL/$repository/commit/$sha"
+          if [[ -n "$pr" ]]; then
+            source_link="[#${pr}]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$pr)"
+            if [[ "$SOURCE" == *@* ]]; then
+              source_link+="@[\`${SOURCE#*@}\`]($commit_url)"
+            fi
+          else
+            source_link="[\`${SOURCE:-$GITHUB_REF_NAME}\`]($commit_url)"
+          fi
+          {
+            echo "| | Repository | Ref | Commit |"
+            echo "|---|---|---|---|"
+            echo "| [atlas]($GITHUB_SERVER_URL/$repository) | [$repository]($GITHUB_SERVER_URL/$repository) | $source_link | [\`$sha\`]($commit_url) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Building $repository at $sha"
+          for name in "${names[@]}"; do
+            ref="${dep_ref[$name]:-develop}"
+            dep_sha="$(resolve "${dep_repo[$name]}" "$ref")"
+            echo "$name-repository=${dep_repo[$name]}" >> "$GITHUB_OUTPUT"
+            echo "$name-sha=$dep_sha" >> "$GITHUB_OUTPUT"
+            commit_url="$GITHUB_SERVER_URL/${dep_repo[$name]}/commit/$dep_sha"
+            echo "| [$name]($GITHUB_SERVER_URL/${dep_repo[$name]}) | [${dep_repo[$name]}]($GITHUB_SERVER_URL/${dep_repo[$name]}) | [\`$ref\`]($commit_url) | [\`$dep_sha\`]($commit_url) |" >> "$GITHUB_STEP_SUMMARY"
+            echo "Dependency $name: ${dep_repo[$name]}@$ref ($dep_sha)"
+          done
+
+      - name: Summarize source resolution failure
+        if: failure()
+        run: echo "**Source or dependency resolution failed.** See the resolution step logs." >> "$GITHUB_STEP_SUMMARY"
+
+  status-pending:
+    needs: resolve-source
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      # Non-blocking: a status that cannot be posted must not prevent the HPC build.
+      - name: Post pending PR status
+        id: post_pending
+        if: needs.resolve-source.outputs.pr != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.resolve-source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -f state=pending \
+            -f context=ci-hpc/manual \
+            -f description="HPC build pending" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > /dev/null
+
+      - name: Summarize pending status failure
+        if: always() && steps.post_pending.outcome == 'failure'
+        run: echo "**Pending PR status could not be confirmed.** The HPC build can still proceed; see the status step logs." >> "$GITHUB_STEP_SUMMARY"
+
   ci-hpc:
     name: ci-hpc
+    needs: [resolve-source, status-pending]
     strategy:
       fail-fast: false    # false: try to complete all jobs
 
@@ -35,15 +183,22 @@ jobs:
 
         include:
           - name: ac-gpu nvhpc
+            runner: hpc
+            container_image: eccr.ecmwf.int/private-ci-images-atos-citester/ubuntu24.04-hpc-runner-legacy:latest
+            container_registry_username_secret: ECCR_PULL_ATOS_CITESTER_NAME
+            container_registry_password_secret: ECCR_PULL_ATOS_CITESTER_TOKEN
+            container_build_package_hpc_path: /opt/build-package-hpc
             site: ac-batch
-            troika_user_secret: HPC_CI_GPU_SSH_USER
+            ssh_host: ac-batch
+            troika_user: citester    # HPC account whose SSH key the container image holds
+            output_root: /scratch
             sbatch_options: |
               #SBATCH --time=00:20:00
               #SBATCH --nodes=1
               #SBATCH --ntasks=4
               #SBATCH --cpus-per-task=32
-              #SBATCH --gpus-per-task=1
-              #SBATCH --mem=200G
+              #SBATCH --gres=gpu:4
+              #SBATCH --mem=0
               #SBATCH --qos=dg
             modules:
               - cmake
@@ -56,16 +211,24 @@ jobs:
             cmake_options: -DMPI_SLOTS=4 -DENABLE_WARNING_AS_ERROR=ON -DENABLE_PMR=OFF
             # ENABLE_PMR=OFF because the default host-compiler (gcc 8.5) is not std::pmr capable
 
-    runs-on: [self-hosted, linux, hpc]
-    env:
-      GH_TOKEN: ${{ github.token }}
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ${{ matrix.container_image }}
+      credentials:
+        username: ${{ secrets[matrix.container_registry_username_secret] }}
+        password: ${{ secrets[matrix.container_registry_password_secret] }}
     steps:
-      - uses: ecmwf/reusable-workflows/ci-hpc-generic@v2
+      - name: Build and test on HPC
+        id: submit
+        uses: ecmwf/reusable-workflows/ci-hpc-generic@v2
         with:
           site: ${{ matrix.site }}
-          troika_user: ${{ secrets[matrix.troika_user_secret] }}
-          sbatch_options: ${{ matrix.sbatch_options }}
-          output_dir: ${{ matrix.output_dir || '' }}
+          troika_user: ${{ matrix.troika_user }}
+          path: ${{ matrix.container_build_package_hpc_path }}
+          sbatch_options: |
+            ${{ matrix.sbatch_options }}
+            #SBATCH --job-name=atlas-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+          output_dir: ${{ matrix.output_root }}/${{ matrix.troika_user }}/atlas-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
           workdir: ${{ matrix.workdir || '' }}
           template_data: |
             cmake_options:
@@ -77,9 +240,11 @@ jobs:
             ctest_options: ${{ matrix.ctest_options || '' }}
             dependencies:
               ecmwf/ecbuild:
-                version: develop
+                repository: "${{ needs.resolve-source.outputs.ecbuild-repository }}"
+                version: "${{ needs.resolve-source.outputs.ecbuild-sha }}"
               ecmwf/eckit:
-                version: develop
+                repository: "${{ needs.resolve-source.outputs.eckit-repository }}"
+                version: "${{ needs.resolve-source.outputs.eckit-sha }}"
                 cmake_options:
                   - -DENABLE_MPI=ON
                   - -DENABLE_CUDA=OFF
@@ -91,18 +256,21 @@ jobs:
                   - -DENABLE_WARNINGS=OFF
                   - ${{ matrix.cmake_options || '' }}
               ecmwf/fckit:
-                version: develop
+                repository: "${{ needs.resolve-source.outputs.fckit-repository }}"
+                version: "${{ needs.resolve-source.outputs.fckit-sha }}"
                 cmake_options:
                   - -DENABLE_TESTS=OFF
                   - ${{ matrix.cmake_options || '' }}
               ecmwf-ifs/fiat:
-                version: develop
+                repository: "${{ needs.resolve-source.outputs.fiat-repository }}"
+                version: "${{ needs.resolve-source.outputs.fiat-sha }}"
                 cmake_options:
                   - -DENABLE_MPI=ON
                   - -DENABLE_TESTS=OFF
                   - ${{ matrix.cmake_options || '' }}
               ecmwf-ifs/ectrans:
-                version: develop
+                repository: "${{ needs.resolve-source.outputs.ectrans-repository }}"
+                version: "${{ needs.resolve-source.outputs.ectrans-sha }}"
                 cmake_options:
                   - -DENABLE_MPI=ON
                   - -DENABLE_ACC=ON
@@ -112,20 +280,100 @@ jobs:
 
           template: |
             set +x
+            report_file="${__OUTPUT_FILE%/*}/hpc-summary.md"
+            phase_file="${report_file}.phases"
+            build_report_file="${report_file}.build"
+            test_report_file="${report_file}.tests"
+            outcome_file="${report_file}.outcome"
+            phase_name=""
+            phase_start=$SECONDS
+            tests_started=0
+            cat > "$phase_file" <<'EOF'
+            | Phase | Duration |
+            |---|---:|
+            EOF
+            : > "$build_report_file"
+            : > "$test_report_file"
+            finish_phase() {
+              if [[ -n "$phase_name" ]]; then
+                phase_seconds=$((SECONDS - phase_start))
+                echo "| $phase_name | ${phase_seconds}s |" >> "$phase_file"
+                phase_name=""
+              fi
+            }
+            begin_phase() {
+              finish_phase
+              phase_name="$1"
+              phase_start=$SECONDS
+            }
+            finish_report() {
+              status=$?
+              failed_phase="$phase_name"
+              finish_phase
+              cat "$phase_file" > "$report_file"
+              cat "$build_report_file" >> "$report_file"
+              cat "$test_report_file" >> "$report_file"
+              echo >> "$report_file"
+              if [[ "$status" == 0 ]]; then
+                echo "✅ **HPC script completed successfully.**" | tee "$outcome_file" >> "$report_file"
+              elif [[ "$tests_started" == 0 ]]; then
+                echo "❌ **Failed before testing started during \`$failed_phase\`.**" | tee "$outcome_file" >> "$report_file"
+              else
+                echo "❌ **Failed during or after tests with exit code $status.**" | tee "$outcome_file" >> "$report_file"
+              fi
+              return "$status"
+            }
+            trap finish_report EXIT
             module_load() {
               echo "+ module load $1"
               module load $1
             }
+            build_package() {
+              package="$1"
+              build_dir="$2"
+              build_log="${__OUTPUT_FILE%/*}/build-${package}.log"
+              verbose_log="$build_log.verbose"
+              echo "+ cmake --build $build_dir"
+              if cmake --build "$build_dir" > "$build_log" 2>&1; then
+                cat "$build_log"
+                return 0
+              else
+                status=$?
+              fi
+              echo "::group::Retry failed build targets: $package"
+              if ninja -C "$build_dir" -k 4 -v > "$verbose_log" 2>&1; then
+                echo "Retry completed successfully; no remaining build failures."
+                echo "::endgroup::"
+                return 0
+              else
+                status=$?
+              fi
+              echo "::endgroup::"
+              if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 \
+                  --max-filesize 1048576 \
+                  "${{ github.server_url }}/${{ github.repository }}/raw/${{ github.sha }}/tools/ninja-build-summary.py" \
+                  -o "$BASEDIR/ninja-build-summary.py"; then
+                echo "⚠️ **Compilation failed for \`$package\`, but its summary tool could not be retrieved.**" >> "$build_report_file"
+              elif ! python3 "$BASEDIR/ninja-build-summary.py" \
+                  --max-input-bytes 67108864 "$verbose_log" "$package" >> "$build_report_file"; then
+                echo "⚠️ **Compilation failed for \`$package\`, but its Ninja output could not be summarized.**" >> "$build_report_file"
+              fi
+              echo "::error::Compilation failed for $package; see the detailed summary and $build_log.verbose."
+              return "$status"
+            }
+            begin_phase "Load modules"
             {% for module in "${{ join(matrix.modules, ',') }}".split(',') %}
               module_load {{module}}
             {% endfor %}
             echo "+ module list"
             module list
+            finish_phase
             BASEDIR=$PWD
             export CMAKE_TEST_LAUNCHER="srun;-n;1"
             export CMAKE_PREFIX_PATH=$BASEDIR/install:$CMAKE_PREFIX_PATH
             {% for repo_name, options in dependencies.items() %}
                 name=$(basename {{repo_name}})
+                begin_phase "Build $name"
                 echo "::group::Get dependency $name"
                 echo "+ mkdir -p $name"
                 mkdir -p $name
@@ -133,20 +381,15 @@ jobs:
                 pushd $name
                 echo "+ git init"
                 git init
-                echo "+ git remote add origin ${{ github.server_url }}/{{repo_name}}"
-                git remote add origin ${{ github.server_url }}/{{repo_name}}
+                echo "+ git remote add origin ${{ github.server_url }}/{{options['repository']}}"
+                git remote add origin ${{ github.server_url }}/{{options['repository']}}
                 echo "+ git fetch origin {{options['version']}}"
                 git fetch origin {{options['version']}}
                 echo "+ git reset --hard FETCH_HEAD"
                 git reset --hard FETCH_HEAD
                 echo "+ cmake -G Ninja -S . -B build {{ options['cmake_options']|join(' ') }}"
                 cmake -G Ninja -S . -B build {{ options['cmake_options']|join(' ') }}
-                start=`date +%s`
-                echo "+ cmake --build build"
-                cmake --build build
-                end=`date +%s`
-                runtime=$((end-start))
-                echo "Build $name took $runtime seconds"
+                build_package "$name" build
                 echo "+ cmake --install build --prefix \$BASEDIR/install/$name"
                 cmake --install build --prefix $BASEDIR/install/$name
                 echo "+ export PATH=\$BASEDIR/install/$name/bin:\$PATH"
@@ -154,10 +397,12 @@ jobs:
                 echo "+ popd"
                 popd
                 echo "::endgroup::"
+                finish_phase
             {% endfor %}
-            REPO=${{ github.event.pull_request.head.repo.full_name || github.repository }}
-            SHA=${{ github.event.pull_request.head.sha || github.sha }}
+            REPO=${{ needs.resolve-source.outputs.repository }}
+            SHA=${{ needs.resolve-source.outputs.sha }}
             name=$(basename $REPO)
+            begin_phase "Checkout $name"
             echo "::group::Checkout $name"
             echo "+ mkdir -p $name"
             mkdir -p $name
@@ -174,46 +419,317 @@ jobs:
             echo "+ popd"
             popd
             echo "::endgroup::"
+            finish_phase
 
+            begin_phase "Configure $name"
             echo "::group::Build $name"
             echo "+ cmake -G Ninja -S $name -B build {{ cmake_options|join(' ') }}"
             cmake -G Ninja -S $name -B build {{ cmake_options|join(' ') }}
-            start=`date +%s`
-            echo "+ cmake --build build"
-            cmake --build build
-            end=`date +%s`
-            runtime=$((end-start))
-            echo "Build $name took $runtime seconds"
+            finish_phase
+            begin_phase "Build $name"
+            build_package "$name" build
             echo "::endgroup::"
+            finish_phase
 
+            begin_phase "Test $name"
+            tests_started=1
             echo "::group::Test $name"
             export ATLAS_FINALISES_MPI=1
             export ECKIT_MPI_WORKAROUND_SEGV_AT_EXIT=1
-            echo "+ ctest --test-dir build --output-on-failure {{ ctest_options }}"
-            ctest --test-dir build --output-on-failure {{ ctest_options }}
+            echo "+ ctest --test-dir build --output-on-failure --output-junit \"$BASEDIR/ctest.xml\"{% if ctest_options %} {{ ctest_options }}{% endif %}"
+            ctest_status=0
+            ctest --test-dir build --output-on-failure --output-junit "$BASEDIR/ctest.xml"{% if ctest_options %} {{ ctest_options }}{% endif %} || ctest_status=$?
+            finish_phase
+            if [[ -f "$BASEDIR/ctest.xml" ]]; then
+              if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 \
+                  --max-filesize 1048576 \
+                  "${{ github.server_url }}/${{ github.repository }}/raw/${{ github.sha }}/tools/ctest-summary.py" \
+                  -o "$BASEDIR/ctest-summary.py"; then
+                echo "⚠️ **CTest completed, but its summary tool could not be retrieved.**" >> "$test_report_file"
+              elif ! python3 "$BASEDIR/ctest-summary.py" \
+                  --max-input-bytes 67108864 "$BASEDIR/ctest.xml" >> "$test_report_file"; then
+                echo "⚠️ **CTest completed, but its JUnit report could not be summarized.**" >> "$test_report_file"
+              fi
+            fi
             echo "::endgroup::"
+            if [[ "$ctest_status" != 0 ]]; then
+              echo "CTest exited with status $ctest_status"
+              exit "$ctest_status"
+            fi
 
+            begin_phase "Install $name"
             echo "::group::Install $name"
             echo "+ cmake --install build --prefix $BASEDIR/install/$name"
             cmake --install build --prefix $BASEDIR/install/$name
             echo "+ export PATH=\$BASEDIR/install/$name/bin:\$PATH"
             export PATH=$BASEDIR/install/$name/bin:$PATH
             echo "::endgroup::"
+            finish_phase
 
+            begin_phase "Verify $name installation"
             echo "::group::Verify $name installation"
             echo "+ atlas --info"
             atlas --info
             echo "::endgroup::"
+            finish_phase
 
-            echo "::group::Cleanup"
-            set -x
-            rm -r $name
-            rm -r build
-            rm -r $BASEDIR/install
-            {% for repo_name in dependencies.keys() %}
-              name=$(basename {{repo_name}})
-              rm -r $name
-            {% endfor %}
+      - name: "On cancellation: stop Slurm job"
+        id: cancel_hpc
+        if: cancelled() && steps.submit.outcome == 'cancelled'
+        shell: bash
+        env:
+          TROIKA_USER: ${{ matrix.troika_user }}
+          SSH_HOST: ${{ matrix.ssh_host }}
+          CONTAINER_BUILD_PACKAGE_HPC_PATH: ${{ matrix.container_build_package_hpc_path }}
+          JOB_INDEX: ${{ strategy.job-index }}
+        run: |
+          set -euo pipefail
+          job_name="atlas-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$JOB_INDEX"
+          if [[ ! "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ || ! "$job_name" =~ ^atlas-ci-[0-9]+-[0-9]+-[0-9]+$ ]]; then
+            echo "::error::Invalid HPC host or job name; cancellation cannot be verified." >&2
+            exit 1
+          fi
+          remote() {
+            timeout 15s ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no "$TROIKA_USER@$SSH_HOST" "$@"
+          }
+          bph="${CONTAINER_BUILD_PACKAGE_HPC_PATH:-$HOME/build-package-hpc}"
+          shopt -s nullglob
+          jid_files=("${bph/#\~/$HOME}"/job-*.sh.jid)
+          jid=""
+          if [[ "${#jid_files[@]}" -eq 1 ]]; then
+            jid="$(tr -d '[:space:]' < "${jid_files[0]}")"
+          fi
+          if [[ ! "$jid" =~ ^[0-9]+$ ]]; then
+            # Submission may have been accepted before Troika recorded the ID.
+            remote scancel -u "$TROIKA_USER" -n "$job_name" || true
+            echo "::error::No unique Slurm job ID recorded; cancellation cannot be verified." >&2
+            exit 1
+          fi
+          echo "jid=$jid" >> "$GITHUB_OUTPUT"
+          echo "Cancelling Slurm job $jid ($job_name)"
+          remote scancel -u "$TROIKA_USER" "$jid"
+          # Stay well within GitHub's 5-minute limit for cleanup after cancellation.
+          for attempt in {1..10}; do
+            if ! states="$(remote squeue -h -u "$TROIKA_USER" -o %i:%T)"; then
+              echo "::error::Could not query Slurm; cancellation cannot be verified." >&2
+              exit 1
+            fi
+            state="$(awk -F: -v id="$jid" '$1 == id { print $2; exit }' <<< "$states")"
+            case "$state" in
+              ""|COMPLETING|COMPLETED|CANCELLED)
+                echo "state=$state" >> "$GITHUB_OUTPUT"
+                echo "Slurm job $jid is ${state:-no longer in the queue}."
+                exit 0 ;;
+            esac
+            sleep 3
+          done
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          echo "::error::Slurm job $jid is still $state." >&2
+          exit 1
 
-            echo "::endgroup::"
-            set +x
+      - name: Summarize HPC build
+        if: always()
+        shell: bash
+        env:
+          BUILD_NAME: ${{ matrix.name }}
+          SITE: ${{ matrix.site }}
+          SSH_HOST: ${{ matrix.ssh_host }}
+          TROIKA_USER: ${{ matrix.troika_user }}
+          OUTPUT_ROOT: ${{ matrix.output_root }}
+          JOB_INDEX: ${{ strategy.job-index }}
+          SUBMIT_OUTCOME: ${{ steps.submit.outcome }}
+          CANCEL_OUTCOME: ${{ steps.cancel_hpc.outcome }}
+          SLURM_JOB_ID: ${{ steps.cancel_hpc.outputs.jid }}
+          SLURM_STATE: ${{ steps.cancel_hpc.outputs.state }}
+        run: |
+          set -euo pipefail
+          remote() {
+            timeout 15s ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=no "$TROIKA_USER@$SSH_HOST" "$@"
+          }
+          job_name="atlas-ci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$JOB_INDEX"
+          report_base="$OUTPUT_ROOT/$TROIKA_USER/$job_name/hpc-summary.md"
+          if [[ ! "$SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ || \
+                ! "$OUTPUT_ROOT" =~ ^/[a-zA-Z0-9._/-]+$ || \
+                ! "$job_name" =~ ^atlas-ci-[0-9]+-[0-9]+-[0-9]+$ ]]; then
+            echo "::error::Invalid HPC host, output root, or job name; summary lookup is unsafe." >&2
+            exit 1
+          fi
+          accounting="$(remote sacct -X -n -P --name "$job_name" \
+            -o JobIDRaw,State,ExitCode,Submit,Start,End,Elapsed,Partition,QOS,AllocNodes,AllocCPUs,NodeList 2>/dev/null || true)"
+          accounting="${accounting%%$'\n'*}"
+          raw_jid="" state="" exit_code="" submitted="" started="" ended=""
+          elapsed="" partition="" qos="" nodes="" cpus="" nodelist=""
+          IFS='|' read -r raw_jid state exit_code submitted started ended elapsed partition qos nodes cpus nodelist <<< "$accounting"
+          summary_file="$RUNNER_TEMP/hpc-summary-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$JOB_INDEX.md"
+          {
+            echo "## 🚀 HPC build"
+            echo
+            echo "| Configuration | Value |"
+            echo "|---|---|"
+            echo "| Build | \`$BUILD_NAME\` |"
+            echo "| Site | \`$SITE\` |"
+            echo
+            case "$SUBMIT_OUTCOME" in
+              success) echo "✅ **Build and tests passed.**" ;;
+              failure) echo "❌ **HPC build failed.** The phase report below identifies where it stopped." ;;
+              cancelled) echo "🛑 **Build was cancelled.**" ;;
+              *) echo "⚠️ **Build did not complete.** Submit step outcome: \`${SUBMIT_OUTCOME:-unknown}\`." ;;
+            esac
+            if [[ "$SUBMIT_OUTCOME" == cancelled ]]; then
+              echo
+              case "$CANCEL_OUTCOME" in
+                success)
+                  case "$SLURM_STATE" in
+                    "") echo "Slurm job \`$SLURM_JOB_ID\` is no longer in the queue." ;;
+                    COMPLETING) echo "Slurm job \`$SLURM_JOB_ID\` is \`COMPLETING\`; cleanup may still be in progress." ;;
+                    *) echo "Slurm job \`$SLURM_JOB_ID\` is \`$SLURM_STATE\`." ;;
+                  esac ;;
+                failure) echo "**Slurm cancellation could not be verified.** See the cancellation step logs." ;;
+                *) echo "**Slurm cancellation was not verified.** Check the cancellation step and Slurm." ;;
+              esac
+            fi
+            if [[ -n "$accounting" ]]; then
+              echo
+              echo "### 🖥️ Slurm job"
+              echo
+              echo "| Property | Value |"
+              echo "|---|---|"
+              echo "| Job ID | \`$raw_jid\` |"
+              echo "| State / exit code | \`$state\` / \`$exit_code\` |"
+              echo "| Submitted / started / ended | $submitted / $started / $ended |"
+              echo "| Elapsed | $elapsed |"
+              echo "| Partition / QOS | $partition / $qos |"
+              echo "| Allocation | $nodes nodes, $cpus CPUs |"
+              echo "| Nodes | \`$nodelist\` |"
+            else
+              echo
+              echo "Slurm accounting details are unavailable."
+            fi
+            echo
+            echo "### ⏱️ Build phases"
+            echo
+            retrieve() {
+              local path="$1" content=""
+              for attempt in 1 2 3; do
+                if content="$(remote "head -c 262144 -- $(printf '%q' "$path")" 2>&1)"; then
+                  printf '%s\n' "$content"
+                  return 0
+                fi
+                sleep 2
+              done
+              return 1
+            }
+            if phase_report="$(retrieve "$report_base.phases")"; then
+              echo "$phase_report"
+            else
+              echo "::error::Could not retrieve $report_base.phases from $SSH_HOST." >&2
+              echo "The phase table could not be retrieved."
+            fi
+            if build_report="$(retrieve "$report_base.build")"; then
+              if [[ -n "$build_report" ]]; then
+                echo
+                echo "$build_report"
+              fi
+            else
+              echo "::error::Could not retrieve $report_base.build from $SSH_HOST." >&2
+            fi
+            if test_report="$(retrieve "$report_base.tests")"; then
+              if [[ -n "$test_report" ]]; then
+                echo
+                echo "$test_report"
+              fi
+            else
+              echo "::error::Could not retrieve $report_base.tests from $SSH_HOST." >&2
+            fi
+            if outcome="$(retrieve "$report_base.outcome")"; then
+              echo
+              echo "$outcome"
+            else
+              echo "::error::Could not retrieve $report_base.outcome from $SSH_HOST." >&2
+            fi
+          } > "$summary_file"
+
+      - name: Upload HPC summary
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: hpc-summary-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/hpc-summary-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}.md
+          if-no-files-found: warn
+
+  status-result:
+    name: publish-hpc-results
+    if: always() && needs.resolve-source.result == 'success' && needs.ci-hpc.result != 'skipped'
+    needs: [resolve-source, status-pending, ci-hpc]
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Download HPC summaries
+        uses: actions/download-artifact@v8
+        with:
+          pattern: hpc-summary-${{ github.run_id }}-${{ github.run_attempt }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/hpc-summaries
+
+      - name: Publish HPC results
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          summaries=("$RUNNER_TEMP"/hpc-summaries/*.md)
+          if [[ "${#summaries[@]}" -eq 0 ]]; then
+            echo "::error::No HPC job summaries were uploaded." >&2
+            exit 1
+          fi
+          for summary in "${summaries[@]}"; do
+            cat "$summary" >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Post final PR status
+        if: always() && needs.resolve-source.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.resolve-source.outputs.sha }}
+          PENDING_RESULT: ${{ needs.status-pending.result }}
+          HPC_RESULT: ${{ needs.ci-hpc.result }}
+        run: |
+          set -euo pipefail
+
+          result=unconfirmed
+          summarize() {
+            {
+              echo "### 🔖 PR status"
+              echo
+              case "$result" in
+                unconfirmed)
+                  echo "**PR status update could not be confirmed.** See the status step logs." ;;
+                superseded)
+                  echo "A newer run owns the PR status; this run left it unchanged." ;;
+                *)
+                  echo "The \`ci-hpc/manual\` status was set to **$result**." ;;
+              esac
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+          trap summarize EXIT
+
+          target="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/status" \
+            --jq '.statuses[] | select(.context == "ci-hpc/manual") | .target_url')"
+          if [[ -n "$latest" && "$latest" != "$target" ]]; then
+            echo "A newer run owns the PR status; leaving it unchanged."
+            result=superseded
+            exit 0
+          fi
+          case "$PENDING_RESULT:$HPC_RESULT" in
+            success:success) state=success; description="HPC build passed" ;;
+            success:failure) state=failure; description="HPC build failed" ;;
+            *) state=error; description="HPC build cancelled or could not start" ;;
+          esac
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -f state="$state" \
+            -f context=ci-hpc/manual \
+            -f description="$description" \
+            -f target_url="$target" > /dev/null
+          result="$state"
