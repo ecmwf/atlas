@@ -269,7 +269,8 @@ void run(int T, int lats, int rows, int niter) {
     size_t size_B = 0;
     for (int jm = 0; jm <= T; ++jm) {
         const int n = T + 1 - jm;
-        for (int k : {(n + 1) / 2, n / 2}) {
+        const std::vector<int> halves{(n + 1) / 2, n / 2};  // symmetric, antisymmetric
+        for (int k : halves) {
             ks.push_back(size_t(k));
             size_B += size_t(k) * lats;
         }

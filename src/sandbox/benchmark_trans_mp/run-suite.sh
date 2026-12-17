@@ -68,7 +68,6 @@ meta() {
         else
             echo "cpu: $(lscpu | sed -n 's/^Model name: *//p'), load: $(cut -d' ' -f1-3 /proc/loadavg)"
         fi
-        command -v nvidia-smi >/dev/null && echo "gpu: $(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader)"
         echo "modules: ${LOADEDMODULES:-}"
         for r in atlas eckit mir; do
             [[ -d "$src/$r/.git" ]] && echo "$r: $(git -C "$src/$r" log -1 --format='%h %s') ($(git -C "$src/$r" rev-parse --abbrev-ref HEAD), $(git -C "$src/$r" status --porcelain | wc -l | tr -d ' ') changed)"

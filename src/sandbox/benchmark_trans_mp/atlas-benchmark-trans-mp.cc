@@ -77,7 +77,7 @@ std::vector<double> random_spectra(int T, int nb_fields, unsigned seed) {
 std::string fft_backend;  // empty: the atlas default
 
 util::Config trans_config(const std::string& backend, const std::string& precision, const std::string& matrix_multiply,
-                          const std::string& polar_cutoff = "", const std::string& pole_winds = "") {
+                          const std::string& polar_cutoff = "") {
     util::Config config = option::type(backend);
     if (not fft_backend.empty()) {
         config.set("fft", fft_backend);
@@ -86,9 +86,6 @@ util::Config trans_config(const std::string& backend, const std::string& precisi
         config.set("precision", precision);
         if (not polar_cutoff.empty()) {
             config.set("polar_cutoff", polar_cutoff);
-        }
-        if (not pole_winds.empty()) {
-            config.set("pole_winds", pole_winds);
         }
     }
     if (not matrix_multiply.empty()) {
@@ -129,8 +126,6 @@ public:
         add_option(new SimpleOption<long>("niter", "number of timed iterations (default 5)"));
         add_option(new SimpleOption<std::string>("polar_cutoff",
                                                  "mp polar latitudes cut: auto (default), off, or the threshold"));
-        add_option(new SimpleOption<std::string>("pole_winds", "mp winds on pole rows: analytical (default) or "
-                                                               "shifted"));
         add_option(new SimpleOption<bool>("white", "random spectra of amplitude independent of n (default: 1/(n+1))"));
         add_option(new SimpleOption<std::string>("fft", "FFT backend, FFTW or pocketfft, also for the reference "
                                                         "(default: atlas default)"));
@@ -188,10 +183,9 @@ int Tool::execute(const Args& args) {
     }
     Grid grid(global, domain);  // the output grid (points of the global grid in the domain)
     const auto cutoff     = args.getString("polar_cutoff", "");
-    const auto pole_winds = args.getString("pole_winds", "");
     white_spectra       = args.getBool("white", false);
     fft_backend         = args.getString("fft", "");
-    const auto config   = trans_config(backend, precision, mm, cutoff, pole_winds);
+    const auto config   = trans_config(backend, precision, mm, cutoff);
 
     auto start = clock_type::now();
     trans::Cache cache;
@@ -220,9 +214,9 @@ int Tool::execute(const Args& args) {
         ref_trans = trans::Trans(global, domain, T, trans_config(reference, "fp64", ""));
     }
 
-    for (const auto& [scalars, pairs] : cases) {
-        const int nb_scalar = scalars;  // (not structured bindings: captured below, C++20)
-        const int nb_vordiv = pairs;
+    for (const auto& c : cases) {
+        const int nb_scalar = c.first;
+        const int nb_vordiv = c.second;
         // the trace report breaks each case down separately (the same sections, nested in their case)
         ATLAS_TRACE("case fields=" + std::to_string(nb_scalar) + " vordiv=" + std::to_string(nb_vordiv));
         ATLAS_ASSERT(not separate || nb_vordiv == 0, "--layout=separate is for scalar fields only");
@@ -293,7 +287,9 @@ int Tool::execute(const Args& args) {
             return std::make_pair(times.front(), times[times.size() / 2]);
         };
 
-        const auto [t_min, t_median] = time_invtrans(trans, gp, backend, pointers);
+        const auto times             = time_invtrans(trans, gp, backend, pointers);
+        const double t_min           = times.first;
+        const double t_median        = times.second;
         for (int f = 0; f < int(gp_sep.size()); ++f) {  // separate fields, gathered for the comparison
             std::copy(gp_sep[f].begin(), gp_sep[f].end(), gp.begin() + f * gp_sep[f].size());
         }
@@ -323,7 +319,6 @@ int Tool::execute(const Args& args) {
                     << " T=" << T << " backend=" << backend << " precision=" << (backend == "mp" ? precision : "fp64")
                     << " matrix_multiply=" << (mm.empty() ? "default" : mm)
                     << " polar_cutoff=" << (cutoff.empty() ? "auto" : cutoff)
-                    << " pole_winds=" << (pole_winds.empty() ? "analytical" : pole_winds)
                     << " fields=" << nb_scalar << " vordiv=" << nb_vordiv
                     << " layout=" << (separate ? (pointers ? "pointers" : "separate") : "interleaved")
                     << " points=" << grid.size() << " cache_s=" << cache_s << " setup_s=" << setup_s

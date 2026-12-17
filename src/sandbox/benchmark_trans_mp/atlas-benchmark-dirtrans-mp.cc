@@ -170,9 +170,9 @@ int Tool::execute(const Args& args) {
 
     double first_s = -1.;  // the first direct transform (its setup)
 
-    for (const auto& [scalars, pairs] : cases) {
-        const int nb_scalar = scalars;
-        const int nb_vordiv = pairs;
+    for (const auto& c : cases) {
+        const int nb_scalar = c.first;
+        const int nb_vordiv = c.second;
         const int nb_sp     = 2 * nb_vordiv + nb_scalar;  // spectral fields: vorticity, divergence, scalars
         ATLAS_TRACE("case fields=" + std::to_string(nb_scalar) + " vordiv=" + std::to_string(nb_vordiv));
 
