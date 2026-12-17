@@ -136,22 +136,6 @@ public:
                           const eckit::Configuration& = util::NoConfig()) const = 0;
 
     /*!
-   * @brief Inverse transform of scalar fields held separately: one pointer per field, to its spectral coefficients
-   * and to its grid-point values (the layouts of a single field). By default, the fields are interlaced, transformed
-   * together and split; a backend reading and writing them in place overrides it.
-   */
-    virtual void invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], double* const gp_fields[],
-                          const eckit::Configuration& = util::NoConfig()) const;
-
-    /*!
-   * @brief Inverse transform of scalar and vorticity/divergence fields held separately (one pointer per field, as
-   * above). Grid-point fields: u of each vorticity/divergence pair, then v of each pair, then the scalars.
-   */
-    virtual void invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], const int nb_vordiv_fields,
-                          const double* const vorticity_spectra[], const double* const divergence_spectra[],
-                          double* const gp_fields[], const eckit::Configuration& = util::NoConfig()) const;
-
-    /*!
    * @brief invtrans_adj
    * @param nb_scalar_fields
    * @param scalar_spectra
@@ -181,7 +165,6 @@ public:
     virtual void invtrans_adj(const int nb_vordiv_fields, const double wind_fields[], double vorticity_spectra[],
                               double divergence_spectra[], const eckit::Configuration& = util::NoConfig()) const = 0;
 
-
     /*!
    * @brief Direct transform of scalar fields
    */
@@ -195,6 +178,34 @@ public:
    */
     virtual void dirtrans(const int nb_fields, const double wind_fields[], double vorticity_spectra[],
                           double divergence_spectra[], const eckit::Configuration& = util::NoConfig()) const = 0;
+
+    // deprecated
+    virtual size_t spectralCoefficients() const { return nb_spectral_coefficients(); }
+
+private:
+    friend class TransInterface;
+    // Only for TransIFS backend
+    virtual int handle() const;
+
+public:
+    // (declared last, so that the virtual functions above keep their places: ABI compatible with the binaries
+    // built before them)
+
+    /*!
+   * @brief Inverse transform of scalar fields held separately: one pointer per field, to its spectral coefficients
+   * and to its grid-point values (the layouts of a single field). By default, the fields are interlaced, transformed
+   * together and split; a backend reading and writing them in place overrides it.
+   */
+    virtual void invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], double* const gp_fields[],
+                          const eckit::Configuration& = util::NoConfig()) const;
+
+    /*!
+   * @brief Inverse transform of scalar and vorticity/divergence fields held separately (one pointer per field, as
+   * above). Grid-point fields: u of each vorticity/divergence pair, then v of each pair, then the scalars.
+   */
+    virtual void invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], const int nb_vordiv_fields,
+                          const double* const vorticity_spectra[], const double* const divergence_spectra[],
+                          double* const gp_fields[], const eckit::Configuration& = util::NoConfig()) const;
 
     /*!
    * @brief Direct transform of scalar fields held separately: one pointer per field, to its grid-point values and to
@@ -213,10 +224,6 @@ public:
                           double* const scalar_spectra[], double* const vorticity_spectra[],
                           double* const divergence_spectra[], const eckit::Configuration& = util::NoConfig()) const;
 
-
-    // deprecated
-    virtual size_t spectralCoefficients() const { return nb_spectral_coefficients(); }
-
 protected:
     /// Fields held separately (one pointer per field) through the interleaved transforms: interlaced, transformed and
     /// split, with nb_spectral and nb_gridpoints the numbers of spectral coefficients and of grid points of one field
@@ -231,11 +238,6 @@ protected:
                              double* const scalar_spectra[], double* const vorticity_spectra[],
                              double* const divergence_spectra[], size_t nb_spectral, size_t nb_gridpoints,
                              const eckit::Configuration&) const;
-
-private:
-    friend class TransInterface;
-    // Only for TransIFS backend
-    virtual int handle() const;
 };
 
 //----------------------------------------------------------------------------------------------------------------------

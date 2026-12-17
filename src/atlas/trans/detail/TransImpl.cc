@@ -8,7 +8,6 @@
  * nor does it submit to any jurisdiction.
  */
 
-
 #include "TransImpl.h"
 
 #include <algorithm>
@@ -72,6 +71,11 @@ void TransImpl::invtrans_interlaced(const int nb_scalar_fields, const double* co
                                     const int nb_vordiv_fields, const double* const vorticity_spectra[],
                                     const double* const divergence_spectra[], double* const gp_fields[],
                                     size_t nb_sp, size_t nb_gp, const eckit::Configuration& config) const {
+    // one output per field, so no options adding outputs (as the "ifs" backend's)
+    ATLAS_ASSERT_MSG(not config.getBool("scalar_derivatives", false) && not config.getBool("wind_EW_derivatives", false) &&
+                         not config.getBool("vorticity_divergence_fields", false),
+                     "TransImpl::invtrans: fields held separately, one output per field (no derivatives, no "
+                     "vorticity/divergence fields)");
     const int nb_fields = 2 * nb_vordiv_fields + nb_scalar_fields;
 
     std::vector<double> sc, vo, di;
