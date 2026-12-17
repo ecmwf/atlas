@@ -82,7 +82,7 @@ private:
 
     struct TargetTriplets {
         bool normalise_;
-        int t;
+        int t{0};
         std::map<idx_t, double> tpoint_subweights;
         void add (idx_t s, double w) {
             auto pair = tpoint_subweights.emplace(s, w);
