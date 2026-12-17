@@ -1070,12 +1070,8 @@ void TransMP::invtrans(const Field& spfield, Field& gpfield, const eckit::Config
     const auto scalar_spectra = array::make_view<double, 1>(spfield);
     auto gp_fields            = array::make_view<double, 1>(gpfield);
 
-    if (gp_fields.shape(0) < grid().size()) {
-        // Hopefully the halo (if present) is appended
-        ATLAS_DEBUG_VAR(gp_fields.shape(0));
-        ATLAS_DEBUG_VAR(grid().size());
-        ATLAS_ASSERT(gp_fields.shape(0) < grid().size());
-    }
+    ATLAS_ASSERT(gp_fields.shape(0) >= grid().size());
+    ATLAS_ASSERT(scalar_spectra.size() == nb_spectral_coefficients());
 
     invtrans(nb_scalar_fields, scalar_spectra.data(), gp_fields.data(), config);
 }
