@@ -122,6 +122,8 @@ void SphericalVector::do_setup(const FunctionSpace& source,
   if (adjoint_) {
     complexWeightsAdjoint_ = complexWeights_.adjoint();
     realWeightsAdjoint_ = realWeights_.adjoint();
+    adjointNonEmptyRows_ =
+        WeightsMatMulAdjoint::nonEmptyRows(complexWeightsAdjoint_);
   }
 }
 
@@ -198,7 +200,8 @@ void SphericalVector::do_execute_adjoint(Field& sourceField,
   if (complexWeightsAdjoint_.nonZeros() > 0) {
       Method::check_compatibility(sourceField, targetField, matrix());
       interpolate_vector_field(targetField, sourceField,
-                               WeightsMatMulAdjoint(complexWeightsAdjoint_, realWeightsAdjoint_));
+                               WeightsMatMulAdjoint(complexWeightsAdjoint_, realWeightsAdjoint_,
+                                                    adjointNonEmptyRows_));
   }
   sourceField.set_dirty();
   adjointHaloExchange(sourceField);

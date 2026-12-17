@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include <vector>
+
 #include "atlas/functionspace/FunctionSpace.h"
 #include "atlas/interpolation/method/Method.h"
 #include "atlas/interpolation/method/sphericalvector/Types.h"
@@ -81,6 +83,7 @@ class SphericalVector : public Method {
   detail::RealMatrix realWeights_{};
   detail::ComplexMatrix complexWeightsAdjoint_{};
   detail::RealMatrix realWeightsAdjoint_{};
+  std::vector<detail::Index> adjointNonEmptyRows_{};
   bool adjoint_;
 };
 
