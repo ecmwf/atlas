@@ -39,7 +39,7 @@ struct SpectralFields;
 ///
 /// Configuration:
 /// - "precision": "fp64" (default) or "fp32", the working precision on structured grids: Legendre polynomials (and
-///   their caches), Legendre products, Fourier coefficients and FFTs. Polynomials are computed in fp64, then rounded;
+///   their caches), Legendre products and Fourier coefficients (the FFTs: "fft_precision"). Polynomials are computed in fp64, then rounded;
 ///   vorticity/divergence to U/V is spectral, in fp64; input and output arrays are fp64
 ///   (converted on the fly); unstructured grids are always transformed in fp64
 /// - "matrix_multiply": the Legendre matrix multiplications, of tables or on the fly (see "legendre")
@@ -60,6 +60,11 @@ struct SpectralFields;
 ///     FFTW with its threads library (for a thread-safe planner): without (e.g. MKL's FFTW interface) it is
 ///     "fftw-estimate" and no wisdom is cached, with a warning if configured (not if it is the library's default)
 ///   - "mkl", "pocketfft"
+/// - "fft_precision": "fp64" (default) or "fp32", the precision of the FFTs, inverse and direct, whatever "precision"
+///   is, with errors of ~1e-7. In "fp32" inverse transforms are 3-12% faster with FFTW and 6-17% with MKL, but 2-15%
+///   slower with pocketfft (T639 and T1279, "precision" "fp32"). An error if the FFT has no single precision in this
+///   build (see linalg::fft::has_fp32).
+///   Regional grids transformed without FFT are in fp64 regardless
 /// - "precompute": unstructured grids, polynomials of all points precomputed (default false)
 /// - "write_legendre", "export_legendre": the Legendre cache of the transform, written to a file (which must not
 ///   exist) or held in memory (see LegendreCacheCreatorMP): the tables if "legendre" is "table", FFT wisdom if

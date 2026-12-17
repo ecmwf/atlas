@@ -25,7 +25,7 @@
 namespace atlas::trans::mp {
 
 /// The Fourier transforms of a structured grid's rows, between the Fourier coefficients of each latitude and grid
-/// points, in fp64: FFTs of the rows of the global grid (regular grids: all rows of a field at once), of which the
+/// points, in fp64 or fp32 ("fft_precision"): FFTs of the rows of the global grid (regular grids: all rows of a field at once), of which the
 /// grid's rows are a window; without FFT (regular grids only, inverse only), by the matrix of the Fourier transform
 class TransMP::Fourier {
 public:
@@ -36,12 +36,16 @@ public:
     /// The FFT of a configuration; none if "OFF"
     static std::unique_ptr<linalg::FFT> backend(const eckit::Configuration&);
 
+    /// If the FFTs are in single precision ("fft_precision")
+    static bool fp32(const eckit::Configuration&);
+
     /// If the FFT of a configuration has wisdom of its plans (as "fftw-measure"), which its cache then holds
     static bool has_wisdom(const eckit::Configuration&);
 
     /// @param fft not used on grids not nested in a global grid
     /// @param wisdom of the FFT's plans (of a cache, if any), for the FFTs that have it
-    Fourier(const Grid&, const Geometry&, int truncation, std::unique_ptr<linalg::FFT> fft, const char* wisdom);
+    Fourier(const Grid&, const Geometry&, int truncation, std::unique_ptr<linalg::FFT> fft, bool fp32,
+            const char* wisdom);
 
     /// "OFF" without FFT
     const std::string& backend() const;
@@ -62,16 +66,31 @@ public:
                 Acc scl_fourier[], Direction) const;
 
 private:
-    template <typename Value, typename GpValue>
-    void inverse_regular(int nb_fields, const Value scl_fourier[], GpValue* const gp_fields[]) const;
+    template <typename Real>
+    void plan(const StructuredGrid& gs_global, const Geometry&, bool forward);
+
+    // (Real: the FFTs' precision)
+    template <typename Real, typename Value, typename GpValue>
+    void inverse_fft(int nb_fields, const Value scl_fourier[], GpValue* const gp_fields[]) const;
 
     template <typename Value, typename GpValue>
+    void inverse_dft(int nb_fields, const Value scl_fourier[], GpValue* const gp_fields[]) const;
+
+    template <typename Real, typename Acc, typename GpValue>
+    void direct_fft(int nb_fields, int nb_wind_fields, const GpValue* const gp_fields[],
+                    const std::vector<double>& means, Acc scl_fourier[], Direction) const;
+
+    template <typename Real, typename Value, typename GpValue>
+    void inverse_regular(int nb_fields, const Value scl_fourier[], GpValue* const gp_fields[]) const;
+
+    template <typename Real, typename Value, typename GpValue>
     void inverse_reduced(int nb_fields, const Value scl_fourier[], GpValue* const gp_fields[]) const;
 
     const StructuredGrid grid_;
     const bool regular_;  // the global grid
     const int truncation_;
     std::unique_ptr<linalg::FFT> fft_;
+    const bool fp32_;  // FFTs in single precision
     detail::AlignedArray<double> dft_;  // without FFT: the matrix of the Fourier transform
 
     // The grid's rows in those of the global grid (regular grids: as the first row)

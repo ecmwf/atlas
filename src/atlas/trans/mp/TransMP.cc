@@ -127,7 +127,8 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
 
     // (the FFTs first: the wisdom of their plans, if any, goes into the cache written or exported with the tables)
     geometry_ = std::make_unique<Geometry>(grid, domain, grid_, truncation_);
-    fourier_  = std::make_unique<Fourier>(grid_, *geometry_, truncation_, std::move(fft), contents.wisdom);
+    fourier_  = std::make_unique<Fourier>(grid_, *geometry_, truncation_, std::move(fft), Fourier::fp32(config),
+                                          contents.wisdom);
     if (legendre_options.export_cache || not legendre_options.write.empty()) {
         legendre_options.wisdom = fourier_->wisdom();
     }

@@ -692,6 +692,8 @@ CASE("mp rejects unsupported configurations") {
 
     // options of unknown values
     EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("fft", "FFT2")));
+    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("fft_precision", "fp16")));
+    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("fft", "OFF") | util::Config("fft_precision", "fp32")));
     EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("legendre", "matrix")));
     EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("legendre_tables", "gauss")));
     EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("fill_width", 0.)));

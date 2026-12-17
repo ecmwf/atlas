@@ -61,7 +61,7 @@ bool with_tables(const eckit::Configuration& config) {
     return detail::option(config, "legendre", "ATLAS_TRANS_MP_LEGENDRE", "on-the-fly") == "table";
 }
 
-// @param fft_with_wisdom the FFT, if its wisdom is cached (none otherwise)
+// @param fft_with_wisdom the FFT (and its precision), if its wisdom is cached (none otherwise)
 std::string hash(const eckit::Configuration& config, const std::string& fft_with_wisdom) {
     eckit::MD5 h;
 
@@ -136,8 +136,12 @@ std::string LegendreCacheCreatorMP::uid() const {
         else {  // It gets too complicated, so let's not be smart
             give_up();
         }
-        stream << "-OPT"
-               << hash(config_, TransMP::Fourier::has_wisdom(config_) ? TransMP::Fourier::backend_name(config_) : "");
+        std::string fft_with_wisdom;
+        if (TransMP::Fourier::has_wisdom(config_)) {
+            // (wisdom is of a precision)
+            fft_with_wisdom = TransMP::Fourier::backend_name(config_) + (TransMP::Fourier::fp32(config_) ? "-fp32" : "");
+        }
+        stream << "-OPT" << hash(config_, fft_with_wisdom);
         unique_identifier_ = stream.str();
     }
     return unique_identifier_;

@@ -259,6 +259,14 @@ CASE("cache names tell apart what caches hold") {
     }
 }
 
+CASE("cache names tell apart the precision of FFTs with wisdom only") {
+    const util::Config fp32("fft_precision", "fp32");
+    EXPECT(uid(estimate) == uid(estimate | fp32));
+    if (linalg::fft::has_fp32("fftw-measure")) {
+        EXPECT(uid(measure) != uid(measure | fp32));
+    }
+}
+
 CASE("cache names do not tell apart FFTs without wisdom: their caches hold the same") {
     EXPECT(uid(estimate) == uid(mp | util::Config("fft", "OFF")));
     if (fftw()) {
@@ -384,6 +392,25 @@ CASE("measured plans with the wisdom of a cache (in memory, or a file): none mea
         EXPECT(FFTWMeasure::planned().measured == before.measured);
         EXPECT(max_relative_difference(gp, reference) < rounding);
     }
+}
+
+CASE("measured plans in single precision, with the wisdom of a cache: none measured") {
+    if (not linalg::fft::has_fp32("fftw-measure")) {
+        return;
+    }
+    const util::Config measure32 = measure | util::Config("fft_precision", "fp32");
+    const Cache cache            = create_cache(measure32);
+
+    FFTWMeasure::forget();  // (the only wisdom is the cache's)
+    const auto before = FFTWMeasure::planned();
+
+    const Trans trans(cache, grid, T, measure32);
+    const auto gp = field(trans);
+    dirtrans(trans, gp, 1);
+
+    EXPECT(FFTWMeasure::planned().from_wisdom > before.from_wisdom);
+    EXPECT(FFTWMeasure::planned().measured == before.measured);
+    EXPECT(max_relative_difference(gp, field(Trans(grid, T, estimate))) < 1.e-6);
 }
 
 CASE("the process keeps its plans: a second transform plans nothing") {

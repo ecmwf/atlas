@@ -76,6 +76,7 @@ std::vector<double> random_spectra(int T, int nb_fields, unsigned seed) {
 
 std::string fft_backend;   // empty: the atlas default
 std::string mp_fft;        // "mp" only; empty: fft_backend
+std::string fft_precision = "fp64";  // "mp" only
 
 util::Config trans_config(const std::string& backend, const std::string& precision, const std::string& matrix_multiply,
                           const std::string& polar_cutoff = "") {
@@ -88,6 +89,7 @@ util::Config trans_config(const std::string& backend, const std::string& precisi
         if (not mp_fft.empty()) {
             config.set("fft", mp_fft);
         }
+        config.set("fft_precision", fft_precision);
         if (not polar_cutoff.empty()) {
             config.set("polar_cutoff", polar_cutoff);
         }
@@ -133,6 +135,7 @@ public:
         add_option(new SimpleOption<bool>("white", "random spectra of amplitude independent of n (default: 1/(n+1))"));
         add_option(new SimpleOption<std::string>("fft", "FFT backend, FFTW or pocketfft, also for the reference "
                                                         "(default: atlas default)"));
+        add_option(new SimpleOption<std::string>("fft_precision", "precision of mp's FFTs: fp64 or fp32 (default fp64)"));
         add_option(new SimpleOption<std::string>("mp_fft", "FFT backend of mp only, e.g. fftw-measure (default: --fft)"));
         add_option(new SimpleOption<std::string>("area",
                                                  "regional transform to the grid cropped to North/West/South/East "
@@ -191,6 +194,7 @@ int Tool::execute(const Args& args) {
     white_spectra       = args.getBool("white", false);
     fft_backend         = args.getString("fft", "");
     mp_fft              = args.getString("mp_fft", "");
+    fft_precision       = args.getString("fft_precision", "fp64");
     const auto config   = trans_config(backend, precision, mm, cutoff);
 
     auto start = clock_type::now();
@@ -217,7 +221,8 @@ int Tool::execute(const Args& args) {
     // the reference is set up once for all cases, and kept alongside (memory: both backends' coefficients)
     trans::Trans ref_trans;
     if (reference != "none") {
-        ref_trans = trans::Trans(global, domain, T, trans_config(reference, "fp64", ""));
+        ref_trans = trans::Trans(global, domain, T, trans_config(reference, "fp64", "") |
+                                                         util::Config("fft_precision", "fp64"));
     }
 
     for (const auto& c : cases) {
@@ -325,7 +330,7 @@ int Tool::execute(const Args& args) {
                     << " T=" << T << " backend=" << backend << " precision=" << (backend == "mp" ? precision : "fp64")
                     << " matrix_multiply=" << (mm.empty() ? "default" : mm)
                     << " polar_cutoff=" << (cutoff.empty() ? "auto" : cutoff)
-                    << " mp_fft=" << (mp_fft.empty() ? "default" : mp_fft)
+                    << " mp_fft=" << (mp_fft.empty() ? "default" : mp_fft) << " fft_precision=" << fft_precision
                     << " fields=" << nb_scalar << " vordiv=" << nb_vordiv
                     << " layout=" << (separate ? (pointers ? "pointers" : "separate") : "interleaved")
                     << " points=" << grid.size() << " cache_s=" << cache_s << " setup_s=" << setup_s

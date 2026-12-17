@@ -86,6 +86,7 @@ public:
         add_option(new SimpleOption<std::string>("backend", "backend: mp (default) or local"));
         add_option(new SimpleOption<std::string>("precision", "mp working precision: fp64 or fp32 (default fp64)"));
         add_option(new SimpleOption<std::string>("fft", "mp FFT backend, e.g. fftw-estimate or fftw-measure (default: mp's)"));
+        add_option(new SimpleOption<std::string>("fft_precision", "precision of mp's FFTs: fp64 or fp32 (default fp64)"));
         add_option(new SimpleOption<std::string>("legendre", "mp polynomials: on-the-fly or table (default: mp's)"));
         add_option(new SimpleOption<std::string>("cache", "the Legendre cache file, created if it does not exist "
                                                           "(default: <uid>.legendre)"));
@@ -101,6 +102,7 @@ int Tool::execute(const Args& args) {
     const std::string backend   = args.getString("backend", "mp");
     const std::string precision = args.getString("precision", "fp64");
     const std::string fft       = args.getString("fft", "");
+    const std::string fft_precision = args.getString("fft_precision", "fp64");
     const std::string legendre  = args.getString("legendre", "");
     const int nb_scalar         = int(args.getLong("fields", 70));
     const int nb_vordiv         = int(args.getLong("vordiv", 15));
@@ -111,6 +113,7 @@ int Tool::execute(const Args& args) {
         if (not fft.empty()) {
             config.set("fft", fft);
         }
+        config.set("fft_precision", fft_precision);
         if (not legendre.empty()) {
             config.set("legendre", legendre);
         }
@@ -179,7 +182,7 @@ int Tool::execute(const Args& args) {
     const auto planned = linalg::FFTWMeasure::planned();
     Log::info() << std::setprecision(6) << "RESULT grid=" << gridname << (area.empty() ? "" : "[" + area + "]")
                 << " T=" << T << " backend=" << backend << " precision=" << (backend == "mp" ? precision : "fp64")
-                << " fft=" << (fft.empty() ? "default" : fft)
+                << " fft=" << (fft.empty() ? "default" : fft) << " fft_precision=" << fft_precision
                 << " legendre=" << (legendre.empty() ? "default" : legendre) << " fields=" << nb_scalar
                 << " vordiv=" << nb_vordiv << " cache_create_s=" << create_s << " cache_load_s=" << load_s
                 << " cache_bytes=" << cache.legendre().size() << " tables_bytes=" << contents.tables_bytes

@@ -94,6 +94,7 @@ public:
         add_option(new SimpleOption<std::string>("vordiv-list", "numbers of wind pairs, comma-separated"));
         add_option(new SimpleOption<long>("niter", "number of timed iterations (default 3)"));
         add_option(new SimpleOption<std::string>("fft", "FFT backend, e.g. fftw-estimate or fftw-measure (default: mp's)"));
+        add_option(new SimpleOption<std::string>("fft_precision", "precision of mp's FFTs: fp64 or fp32 (default fp64)"));
         add_option(new SimpleOption<std::string>("area", "cropped to North/West/South/East (default: global)"));
         add_option(new SimpleOption<std::string>("regional_dirtrans", "cropped grids: fill or least_squares"));
         add_option(new SimpleOption<long>("least_squares_max_iterations", "least_squares iterations (default 100)"));
@@ -110,6 +111,7 @@ int Tool::execute(const Args& args) {
     const std::string mm        = args.getString("matrix_multiply", "");
     const std::string regional  = args.getString("regional_dirtrans", "");
     const std::string fft       = args.getString("fft", "");
+    const std::string fft_precision = args.getString("fft_precision", "fp64");
     const int niter             = int(args.getLong("niter", 3));
     const bool single           = args.getBool("single", true);
     const long ls_iterations    = args.getLong("least_squares_max_iterations", 100);
@@ -154,6 +156,7 @@ int Tool::execute(const Args& args) {
     if (not fft.empty()) {
         config.set("fft", fft);
     }
+    config.set("fft_precision", fft_precision);
     if (not regional.empty()) {
         config.set("regional_dirtrans", regional);
         config.set("least_squares_max_iterations", ls_iterations);
@@ -279,7 +282,7 @@ int Tool::execute(const Args& args) {
                     << " dirtrans_accumulation=" << (acc.empty() ? "fp64" : acc)
                     << " matrix_multiply=" << (mm.empty() ? "auto" : mm)
                     << " regional_dirtrans=" << (regional.empty() ? "none" : regional)
-                    << " fft=" << (fft.empty() ? "default" : fft)
+                    << " fft=" << (fft.empty() ? "default" : fft) << " fft_precision=" << fft_precision
                     << " ls_iterations=" << (regional == "least_squares" ? ls_iterations : 0) << " fields=" << nb_scalar
                     << " vordiv=" << nb_vordiv << " points=" << N << " setup_s=" << setup_s << " first_s=" << first_s
                     << " invtrans_s=" << inv_s << " dirtrans_s=" << dir_s << " dirtrans_single_s=" << single_s

@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "atlas/grid.h"
+#include "atlas/linalg/fft/Backend.h"
 #include "atlas/option.h"
 #include "atlas/trans/Trans.h"
 #include "atlas/util/Earth.h"
@@ -67,6 +68,10 @@ std::vector<Configuration> configurations() {
                 c.push_back({name, config, precision == "fp64" ? 1.e-12 : 2.e-6});
             }
         }
+    }
+    // (the precision of the FFTs is apart from that of the Legendre transforms)
+    if (linalg::fft::has_fp32(linalg::fft::resolve("auto"))) {
+        c.push_back({"FFTs in fp32", option::type("mp") | util::Config("fft_precision", "fp32"), 2.e-6});
     }
     return c;
 }
