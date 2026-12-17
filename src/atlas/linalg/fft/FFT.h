@@ -19,10 +19,19 @@
 
 namespace atlas::linalg {
 
+/// A backend of FFTs, created by name (see fft/Backend.h)
 class FFT {
 public:
     virtual ~FFT() {}
+
+    /// The name of the backend
     virtual const std::string& type() const = 0;
+
+    /// What the backend knows of its plans that is worth keeping, for another process to import instead of planning
+    /// again (as text, e.g. FFTW's wisdom of measured plans): empty, and not imported (false), for backends whose
+    /// plans cost nothing to speak of
+    virtual std::string wisdom() const { return {}; }
+    virtual bool import_wisdom(const std::string&) { return false; }
 
     void plan_inverse_c2r_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, std::complex<double>* in, double* out) const {
         do_plan_inverse_c2r_many(howmany, size_in, size_out, dist_in, dist_out, in, out);
@@ -100,10 +109,11 @@ private:
 
 };
 
+/// "fftw-estimate": FFTW (or a vendor library's FFTW interface, as the build found) with estimated plans (FFTW_ESTIMATE)
 class FFTW : public FFT {
 public:
     static const std::string& static_type() {
-        static std::string _static_type{"FFTW"};
+        static std::string _static_type{"fftw-estimate"};
         return _static_type;
     }
     const std::string& type() const override { return static_type(); }

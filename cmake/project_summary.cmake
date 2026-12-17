@@ -38,6 +38,11 @@ if( atlas_HAVE_FFTW )
 
 endif()
 
+string( REPLACE ";" ", " _atlas_fft_backends "${atlas_FFT_BACKENDS}" )
+ecbuild_info( "FFT backends" )
+ecbuild_info( "    available : [${_atlas_fft_backends}]" )
+ecbuild_info( "    default   : [${atlas_FFT_BACKEND_DEFAULT}]" )
+
 if( atlas_HAVE_CUDA )
 
     ecbuild_info( "CUDA (${CUDA_VERSION})" )

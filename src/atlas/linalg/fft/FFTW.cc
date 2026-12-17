@@ -9,6 +9,7 @@
  */
 
 #include "FFT.h"
+#include "FFTWPlanner.h"
 
 #include <cstdlib>
 #include <mutex>
@@ -33,7 +34,7 @@ namespace atlas::linalg {
 #if ATLAS_HAVE_FFTW
 // FFTW's planner (creating and destroying plans) is not thread-safe, across all plans; never destroyed, as plans can
 // be destroyed with static objects at exit
-static std::mutex& fftw_planner_mutex() {
+std::mutex& fftw_planner_mutex() {
     static auto* mutex = new std::mutex;
     return *mutex;
 }
