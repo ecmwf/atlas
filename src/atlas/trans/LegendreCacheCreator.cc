@@ -31,6 +31,10 @@ namespace trans {
 
 LegendreCacheCreatorImpl::~LegendreCacheCreatorImpl() = default;
 
+bool LegendreCacheCreatorImpl::cacheable() const {
+    return supported();
+}
+
 namespace {
 
 static eckit::Mutex* local_mutex                              = nullptr;
@@ -140,6 +144,10 @@ LegendreCacheCreator::LegendreCacheCreator(const Grid& grid, int truncation, con
 
 bool LegendreCacheCreator::supported() const {
     return get()->supported();
+}
+
+bool LegendreCacheCreator::cacheable() const {
+    return get()->cacheable();
 }
 
 std::string LegendreCacheCreator::uid() const {

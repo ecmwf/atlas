@@ -240,6 +240,20 @@ CASE("test_regional_grids with projection") {
     trans.invtrans(1, rspecg.data(), rgp.data());
 }
 
+CASE("cacheable: where supported, for backends that do not say (local)") {
+    const util::Config local = option::type("local");
+    const Grid global("F32");
+    const Grid projected(
+        StructuredGrid(LinearSpacing({0., 180.}, 181), LinearSpacing({0., 45.}, 46),
+                       Projection(util::Config("type", "rotated_lonlat")("north_pole", std::vector<double>{4., 54.}))));
+
+    EXPECT(LegendreCacheCreator(global, 31, local).supported());
+    EXPECT(LegendreCacheCreator(global, 31, local).cacheable());
+
+    EXPECT_NOT(LegendreCacheCreator(projected, 31, local).supported());
+    EXPECT_NOT(LegendreCacheCreator(projected, 31, local).cacheable());
+}
+
 CASE("test cache creator to file") {
     auto truncation = 89;
     StructuredGrid grid_global(LinearSpacing({0., 360.}, 360, false), LinearSpacing({90., -90.}, 181, true));
