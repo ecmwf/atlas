@@ -120,10 +120,11 @@ ecbuild_add_test( TARGET atlas_test_transgeneral_mp_tables
   CONDITION atlas_HAVE_ATLAS_TRANS
 )
 
+# (with tables: on the fly, its default, "mp" has nothing to cache and writes no cache files)
 ecbuild_add_test( TARGET atlas_test_trans_localcache_mp
   SOURCES   test_trans_localcache.cc
   LIBS      atlas
-  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT} ATLAS_TEST_TRANS_BACKEND=mp
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT} ATLAS_TEST_TRANS_BACKEND=mp ATLAS_TRANS_MP_LEGENDRE=table
   CONDITION atlas_HAVE_ATLAS_TRANS
 )
 
@@ -133,6 +134,21 @@ ecbuild_add_test( TARGET atlas_test_trans_mp
   LIBS      atlas
   ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
   CONDITION atlas_HAVE_ATLAS_TRANS
+)
+
+ecbuild_add_test( TARGET atlas_test_trans_mp_cache
+  SOURCES   test_trans_mp_cache.cc
+  LIBS      atlas
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
+  CONDITION atlas_HAVE_ATLAS_TRANS
+)
+
+# (the same, with measured FFTW plans as the library's FFT backend: "mp" then caches FFTW wisdom by default)
+ecbuild_add_test( TARGET atlas_test_trans_mp_cache_fftw_measure
+  SOURCES   test_trans_mp_cache.cc
+  LIBS      atlas
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT} ATLAS_LINALG_FFT_BACKEND=fftw-measure
+  CONDITION atlas_HAVE_ATLAS_TRANS AND atlas_HAVE_FFTW_THREADS
 )
 
 ecbuild_add_test( TARGET atlas_test_trans_mp_dirtrans

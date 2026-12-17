@@ -14,10 +14,8 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <sstream>
 
 #include "eckit/filesystem/PathName.h"
-#include "eckit/io/DataHandle.h"
 #include "eckit/log/Bytes.h"
 
 #include "atlas/library/defines.h"
@@ -44,7 +42,7 @@ using namespace detail;
 
 namespace {
 
-// The tables of a Legendre cache, one after the other
+// The tables of a cache, one after the other
 struct ReadCache {
     explicit ReadCache(const void* cache): begin(static_cast<const char*>(cache)) {}
 
@@ -57,26 +55,6 @@ struct ReadCache {
     }
 
     const char* begin;
-    size_t pos{0};
-};
-
-struct WriteCache {
-    explicit WriteCache(const eckit::PathName& file_path): dh_(file_path.fileHandle(/*overwrite = */ true)) {
-        if (file_path.exists()) {
-            std::stringstream err;
-            err << "Cannot open cache file " << file_path << " for writing as it already exists. Remove first.";
-            throw_Exception(err.str(), Here());
-        }
-        dh_->openForWrite(0);
-    }
-    ~WriteCache() { dh_->close(); }
-    template <typename T>
-    void write(const T* v, size_t size) {
-        dh_->write(v, eckit::into_signed(size * sizeof(T)));
-        pos += size * sizeof(T);
-    }
-
-    std::unique_ptr<eckit::DataHandle> dh_;
     size_t pos{0};
 };
 
@@ -137,7 +115,8 @@ void blas_gemm_nn(const Value* A, const Value* Bt, Value* C, int m, size_t k, in
 
 // --------------------------------------------------------------------------------------------------------------------
 
-TransMP::Legendre::Options TransMP::Legendre::options(const eckit::Configuration& config, const bool cache) {
+TransMP::Legendre::Options TransMP::Legendre::options(const eckit::Configuration& config,
+                                                      const bool cache_tables) {
     Options options;
 
     // "auto" (default), "builtin-kernel" or "blas"
@@ -159,15 +138,15 @@ TransMP::Legendre::Options TransMP::Legendre::options(const eckit::Configuration
     }
     options.tables_recurrence = tables == "recurrence";
 
-    options.write         = config.getString("write_legendre", "");
-    options.export_tables = config.getBool("export_legendre", false);
+    options.write        = config.getString("write_legendre", "");
+    options.export_cache = config.getBool("export_legendre", false);
 
-    // on the fly, unless given a Legendre cache (of tables) or asked for one (written or exported)
-    const auto legendre = option(config, "legendre", "ATLAS_TRANS_MP_LEGENDRE", cache ? "table" : "on-the-fly");
+    // on the fly, unless given a cache with tables
+    const auto legendre = option(config, "legendre", "ATLAS_TRANS_MP_LEGENDRE", cache_tables ? "table" : "on-the-fly");
     if (legendre != "table" && legendre != "on-the-fly") {
         ATLAS_THROW_EXCEPTION("TransMP: legendre \"" << legendre << "\" not supported: table or on-the-fly");
     }
-    options.on_the_fly = legendre == "on-the-fly" && not options.export_tables && options.write.empty();
+    options.on_the_fly = legendre == "on-the-fly";
 
     options.otf_blas_rows       = tuning("ATLAS_TRANS_MP_OTF_BLAS", options.otf_blas_rows);
     options.otf_tile            = std::max(1, tuning("ATLAS_TRANS_MP_OTF_TILE", options.otf_tile));
@@ -207,9 +186,10 @@ TransMP::Legendre::Options TransMP::Legendre::options(const eckit::Configuration
 
 // --------------------------------------------------------------------------------------------------------------------
 
-// Polynomials on the fly, or tables in the working precision; then the latitudes where they are negligible
+// Polynomials on the fly, or tables in the working precision; then the latitudes where they are negligible. The cache
+// asked for is written or exported here, with or without tables
 TransMP::Legendre::Legendre(const Geometry& geometry, const int truncation, const Precision precision,
-                            const TransCacheEntry& cache, const Options& options):
+                            const CacheContents& cache, const Options& options):
     geometry_(geometry),
     truncation_(truncation),
     precision_(precision),
@@ -230,6 +210,19 @@ TransMP::Legendre::Legendre(const Geometry& geometry, const int truncation, cons
 
         cut_negligible_latitudes_on_the_fly(options.polar_cutoff, fp32 ? std::numeric_limits<float>::epsilon() / 2.
                                                                        : std::numeric_limits<double>::epsilon() / 2.);
+
+        // Without tables a cache is the wisdom, if any: with nothing to cache, none is made (no file, nothing
+        // exported: see LegendreCacheCreatorMP::cacheable). A transform given a cache makes none either: as with
+        // tables, which are cached where they are computed
+        const bool cached = not options.wisdom.empty() && not cache.given;
+        if (options.export_cache && cached) {
+            exported_ = LegendreCache(cache_size(0, options.wisdom));
+            write_cache_end(const_cast<void*>(exported_.legendre().data()), 0, options.wisdom);
+        }
+        if (not options.write.empty() && cached) {
+            CacheFile file(options.write);
+            file.end(options.wisdom);
+        }
     }
     else if (fp32) {
         setup_tables(fp32_, cache, options);
@@ -243,10 +236,10 @@ TransMP::Legendre::Legendre(const Geometry& geometry, const int truncation, cons
 
 // --------------------------------------------------------------------------------------------------------------------
 
-// Tables: read from a Legendre cache in the working precision or computed (same layout in both), into a cache to
-// export or to keep here, and written to a file if asked
+// Tables: those of a cache in the working precision or computed (same layout in both), into a cache to export or to
+// keep here, and written to a file if asked
 template <typename Value>
-void TransMP::Legendre::setup_tables(Tables<Value>& tables, const TransCacheEntry& cache, const Options& options) {
+void TransMP::Legendre::setup_tables(Tables<Value>& tables, const CacheContents& cache, const Options& options) {
     const double* lats    = geometry_.latitudes.data();
     const size_t nlatsLeg = eckit::into_unsigned(geometry_.nlatsLeg);
     size_t size_sym       = 0;
@@ -261,9 +254,10 @@ void TransMP::Legendre::setup_tables(Tables<Value>& tables, const TransCacheEntr
     }
     const size_t bytes = sizeof(Value) * (size_sym + size_asym);
 
-    if (cache.data() != nullptr) {
-        ATLAS_ASSERT_MSG(cache.size() == bytes, "TransMP: Legendre cache does not match grid/truncation/precision");
-        ReadCache legendre(cache.data());
+    if (cache.tables != nullptr) {
+        ATLAS_ASSERT_MSG(cache.tables_bytes == bytes,
+                         "TransMP: Legendre cache does not match grid/truncation/precision");
+        ReadCache legendre(cache.tables);
         tables.sym  = legendre.read<Value>(size_sym);
         tables.asym = legendre.read<Value>(size_asym);
         return;
@@ -271,9 +265,11 @@ void TransMP::Legendre::setup_tables(Tables<Value>& tables, const TransCacheEntr
 
     Value* sym  = nullptr;
     Value* asym = nullptr;
-    if (options.export_tables) {
-        Log::debug() << "TransMP: allocating LegendreCache: " << eckit::Bytes(bytes) << std::endl;
-        exported_ = LegendreCache(bytes);
+    if (options.export_cache) {
+        const size_t size = cache_size(bytes, options.wisdom);
+        Log::debug() << "TransMP: allocating LegendreCache: " << eckit::Bytes(size) << std::endl;
+        exported_ = LegendreCache(size);
+        write_cache_end(const_cast<void*>(exported_.legendre().data()), bytes, options.wisdom);
 
         // (the cache allocated here, to fill)
         ReadCache legendre(exported_.legendre().data());
@@ -316,10 +312,11 @@ void TransMP::Legendre::setup_tables(Tables<Value>& tables, const TransCacheEntr
         ATLAS_TRACE("Write LegendreCache to file");
         Log::debug() << "Writing Legendre cache file ..." << std::endl;
         Log::debug() << "    path: " << options.write << std::endl;
-        WriteCache legendre(options.write);
-        legendre.write(sym, size_sym);
-        legendre.write(asym, size_asym);
-        Log::debug() << "    size: " << eckit::Bytes(legendre.pos) << std::endl;
+        CacheFile file(options.write);
+        file.tables(sym, size_sym * sizeof(Value));
+        file.tables(asym, size_asym * sizeof(Value));
+        file.end(options.wisdom);
+        Log::debug() << "    size: " << eckit::Bytes(file.size()) << std::endl;
     }
 }
 

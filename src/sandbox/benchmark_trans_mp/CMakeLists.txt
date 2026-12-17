@@ -21,3 +21,11 @@ ecbuild_add_executable(
     NOINSTALL
     CONDITION atlas_HAVE_ATLAS_TRANS
 )
+
+ecbuild_add_executable(
+    TARGET    atlas-benchmark-mirlike-mp
+    SOURCES   atlas-benchmark-mirlike-mp.cc
+    LIBS      atlas
+    NOINSTALL
+    CONDITION atlas_HAVE_ATLAS_TRANS
+)

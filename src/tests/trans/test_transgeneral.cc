@@ -812,7 +812,10 @@ CASE("test_trans_domain") {
     t1.stop();
     //Log::info() << "rgp2:" << std::endl;
     trans::Cache cache;
-    ATLAS_TRACE_SCOPE("Read cache") cache = trans::LegendreCache(legcache+".bin");
+    // (a transform with nothing to cache writes no file: "mp" with its polynomials on the fly)
+    if (eckit::PathName(legcache+".bin").exists()) {
+        ATLAS_TRACE_SCOPE("Read cache") cache = trans::LegendreCache(legcache+".bin");
+    }
     Trace t2(Here(), "translocal2 construction");
     trans::Trans transLocal2(cache, global_grid, g2.domain(), trc,
                              option::type(tested_backend()) | option::write_legendre(legcache+"2.bin"));

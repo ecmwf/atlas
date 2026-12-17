@@ -14,7 +14,6 @@
 #include <cmath>
 #include <complex>
 
-#include "atlas/library/defines.h"
 #include "atlas/linalg/dense.h"
 #include "atlas/runtime/Exception.h"
 #include "atlas/runtime/Log.h"
@@ -78,23 +77,39 @@ void rotate(std::complex<double>* c, const int ncoeffs, const double lon0, const
 
 // --------------------------------------------------------------------------------------------------------------------
 
-std::unique_ptr<linalg::FFT> TransMP::Fourier::backend(const eckit::Configuration& config) {
+namespace {
+const std::string off = "OFF";
+}
+
+std::string TransMP::Fourier::backend_name(const eckit::Configuration& config) {
     const std::string value = config.getString("fft", "auto");
-    return value == "OFF" ? nullptr : linalg::fft::create(value);
+    return value == off ? off : linalg::fft::resolve(value);
+}
+
+std::unique_ptr<linalg::FFT> TransMP::Fourier::backend(const eckit::Configuration& config) {
+    const std::string name = backend_name(config);
+    return name == off ? nullptr : linalg::fft::create(name);
+}
+
+bool TransMP::Fourier::has_wisdom(const eckit::Configuration& config) {
+    return linalg::fft::has_wisdom(backend_name(config));
 }
 
 const std::string& TransMP::Fourier::backend() const {
-    static const std::string off = "OFF";
     return fft_ ? fft_->type() : off;
+}
+
+std::string TransMP::Fourier::wisdom() const {
+    return fft_ ? fft_->wisdom() : std::string{};
 }
 
 // --------------------------------------------------------------------------------------------------------------------
 
-// With FFT: where the grid's rows are among the longitudes of the global rows, and the plans;
-// without: the matrix of the Fourier transform at the grid's longitudes (regular grids: the same longitudes on every
-// row), which sums the series of every zonal wavenumber exactly
+// With FFT: where the grid's rows are among the longitudes of the global rows, and the plans (made with the wisdom of
+// a cache, by the FFTs that have wisdom); without: the matrix of the Fourier transform at the grid's longitudes
+// (regular grids: the same longitudes on every row), which sums the series of every zonal wavenumber exactly
 TransMP::Fourier::Fourier(const Grid& grid, const Geometry& geometry, const int truncation,
-                          std::unique_ptr<linalg::FFT> fft):
+                          std::unique_ptr<linalg::FFT> fft, const char* wisdom):
     grid_(grid),
     regular_(RegularGrid(geometry.global)),
     truncation_(truncation),
@@ -178,12 +193,30 @@ TransMP::Fourier::Fourier(const Grid& grid, const Geometry& geometry, const int 
     PooledBuffer<std::complex<double>> in(howmany * num_complex);
     PooledBuffer<double> out(howmany * eckit::into_unsigned(nlonsMaxGlobal_));
 
+    // FFTs with wisdom (whose plans are costly): plans from the wisdom of the cache, and of the direct transforms as
+    // well, for the cache to hold their wisdom (the other FFTs plan them in the first direct transform, at no cost to
+    // speak of)
+    const bool measure = linalg::fft::has_wisdom(fft_->type());
+    if (measure && wisdom != nullptr) {
+        Log::debug() << "TransMP: FFT wisdom from the cache" << std::endl;
+        if (not fft_->import_wisdom(wisdom)) {
+            Log::warning() << "TransMP: FFT wisdom of the cache could not be imported (plans made without it)"
+                           << std::endl;
+        }
+    }
+
     if (regular_) {
         fft_->plan_inverse_c2r_many(nlats, nlonsMaxGlobal_, in.data(), out.data());
+        if (measure) {
+            fft_->plan_forward_r2c_many(nlats, nlonsMaxGlobal_, out.data(), in.data());
+        }
     }
     else {
         for (idx_t j = 0; j < geometry.nlatsLegDomain; j++) {
             fft_->plan_inverse_c2r(gs_global.nx(geometry.jlatMinLeg + j), in.data(), out.data());
+            if (measure) {
+                fft_->plan_forward_r2c(gs_global.nx(geometry.jlatMinLeg + j), out.data(), in.data());
+            }
         }
     }
 }

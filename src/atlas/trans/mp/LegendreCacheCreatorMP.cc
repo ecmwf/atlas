@@ -23,7 +23,9 @@
 #include "atlas/runtime/Exception.h"
 #include "atlas/trans/Trans.h"
 #include "atlas/trans/mp/TransMP.h"
+#include "atlas/trans/mp/TransMPCache.h"
 #include "atlas/trans/mp/TransMPDetail.h"
+#include "atlas/trans/mp/TransMPFourier.h"
 
 namespace atlas {
 namespace trans::mp {
@@ -54,16 +56,30 @@ std::string hash(const Grid& grid) {
     return truncate(h.digest());
 }
 
-std::string hash(const eckit::Configuration& config) {
+// If the cache holds tables: as the transform creating it uses them ("legendre", see TransMP)
+bool with_tables(const eckit::Configuration& config) {
+    return detail::option(config, "legendre", "ATLAS_TRANS_MP_LEGENDRE", "on-the-fly") == "table";
+}
+
+// @param fft_with_wisdom the FFT, if its wisdom is cached (none otherwise)
+std::string hash(const eckit::Configuration& config, const std::string& fft_with_wisdom) {
     eckit::MD5 h;
 
-    // what changes the tables: the working precision, and how they are computed (defaults not added)
+    // what changes the cache: the working precision, how the tables are computed, and what it holds (tables, the
+    // wisdom of an FFT that has any); defaults are not added
     if (auto precision = config.getString("precision", "fp64"); precision != "fp64") {
         h << "precision" << precision;
     }
     if (auto tables = detail::option(config, "legendre_tables", "ATLAS_TRANS_MP_LEGENDRE_TABLES", "recurrence");
         tables != "recurrence") {
         h << "legendre_tables" << tables;
+    }
+    if (not with_tables(config)) {
+        // (caches named before they could be without tables hold them)
+        h << "legendre" << "on-the-fly";
+    }
+    if (not fft_with_wisdom.empty()) {
+        h << "fft" << fft_with_wisdom;
     }
 
     return truncate(h.digest());
@@ -120,7 +136,8 @@ std::string LegendreCacheCreatorMP::uid() const {
         else {  // It gets too complicated, so let's not be smart
             give_up();
         }
-        stream << "-OPT" << hash(config_);
+        stream << "-OPT"
+               << hash(config_, TransMP::Fourier::has_wisdom(config_) ? TransMP::Fourier::backend_name(config_) : "");
         unique_identifier_ = stream.str();
     }
     return unique_identifier_;
@@ -141,11 +158,29 @@ bool LegendreCacheCreatorMP::supported() const {
     return true;
 }
 
+bool LegendreCacheCreatorMP::cacheable() const {
+    // (regional grids, not a crop of a global grid, are transformed without FFT, so have no FFT wisdom)
+    const bool wisdom = TransMP::Fourier::has_wisdom(config_) && grid_.domain().global();
+    return supported() && (with_tables(config_) || wisdom);
+}
+
+// (grids not supported() are left to the transform, which throws)
+// Nothing to cache: callers asking cacheable() set up transforms without a cache; callers that don't (MIR up to 2.0)
+// get the smallest valid cache, the trailer alone, which transforms read as none
 void LegendreCacheCreatorMP::create(const std::string& path) const {
+    if (supported() && not cacheable()) {
+        CacheFile(path).end("");
+        return;
+    }
     Trans tmp(grid_, truncation_, config_ | option::type("mp") | option::write_legendre(path));
 }
 
 Cache LegendreCacheCreatorMP::create() const {
+    if (supported() && not cacheable()) {
+        LegendreCache cache(cache_size(0, ""));
+        write_cache_end(const_cast<void*>(cache.legendre().data()), 0, "");  // (memory owned by the cache)
+        return std::move(cache);
+    }
     util::Config export_legendre("export_legendre", true);
     Trans tmp(grid_, truncation_, config_ | option::type("mp") | export_legendre);
     const auto* impl = dynamic_cast<const TransMP*>(tmp.get());
@@ -153,10 +188,16 @@ Cache LegendreCacheCreatorMP::create() const {
     return impl->export_legendre();
 }
 
+// The tables, if any; FFT wisdom ("fftw-measure": 0.75 MB for O640, 1.55 MB for O1280) is allowed 4 MB
 size_t LegendreCacheCreatorMP::estimate() const {
-    const size_t bytes = config_.getString("precision", "fp64") == "fp32" ? sizeof(float) : sizeof(double);
-    const size_t T = eckit::into_unsigned(truncation_);
-    return T * T * T / 2 * bytes;
+    if (not cacheable()) {
+        return 0;
+    }
+    const size_t bytes  = config_.getString("precision", "fp64") == "fp32" ? sizeof(float) : sizeof(double);
+    const size_t T      = eckit::into_unsigned(truncation_);
+    const size_t tables = with_tables(config_) ? T * T * T / 2 * bytes : 0;
+    const size_t wisdom = TransMP::Fourier::has_wisdom(config_) ? size_t(4) << 20 : 0;
+    return tables + wisdom + sizeof(CacheTrailer);
 }
 
 

@@ -619,6 +619,8 @@ trans/local/LegendreCacheCreatorLocal.h
 trans/local/LegendreCacheCreatorLocal.cc
 trans/mp/TransMP.h
 trans/mp/TransMP.cc
+trans/mp/TransMPCache.h
+trans/mp/TransMPCache.cc
 trans/mp/TransMPDetail.h
 trans/mp/TransMPDirect.cc
 trans/mp/TransMPFourier.h

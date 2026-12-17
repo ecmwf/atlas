@@ -29,14 +29,25 @@ namespace atlas::trans::mp {
 /// grid's rows are a window; without FFT (regular grids only, inverse only), by the matrix of the Fourier transform
 class TransMP::Fourier {
 public:
-    /// The FFT of a configuration ("fft", see TransMP), validated; none if "OFF"
+    /// The FFT of a configuration ("fft", see TransMP): "OFF", or the name of a backend of the build (see
+    /// linalg/fft/Backend.h)
+    static std::string backend_name(const eckit::Configuration&);
+
+    /// The FFT of a configuration; none if "OFF"
     static std::unique_ptr<linalg::FFT> backend(const eckit::Configuration&);
 
+    /// If the FFT of a configuration has wisdom of its plans (as "fftw-measure"), which its cache then holds
+    static bool has_wisdom(const eckit::Configuration&);
+
     /// @param fft not used on grids not nested in a global grid
-    Fourier(const Grid&, const Geometry&, int truncation, std::unique_ptr<linalg::FFT> fft);
+    /// @param wisdom of the FFT's plans (of a cache, if any), for the FFTs that have it
+    Fourier(const Grid&, const Geometry&, int truncation, std::unique_ptr<linalg::FFT> fft, const char* wisdom);
 
     /// "OFF" without FFT
     const std::string& backend() const;
+
+    /// The FFT's wisdom of its plans, to cache (none if it has none)
+    std::string wisdom() const;
 
     bool fft() const { return bool(fft_); }
 

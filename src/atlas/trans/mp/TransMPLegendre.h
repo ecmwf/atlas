@@ -23,6 +23,7 @@
 #include "atlas/trans/mp/LegendreOnTheFlyMP.h"
 #include "atlas/trans/mp/SimdMP.h"
 #include "atlas/trans/mp/TransMP.h"
+#include "atlas/trans/mp/TransMPCache.h"
 #include "atlas/trans/mp/TransMPDetail.h"
 #include "atlas/trans/mp/TransMPGeometry.h"
 
@@ -45,19 +46,20 @@ public:
         bool tables_recurrence;  // tables computed by the recurrence of LegendreOnTheFly (or Belousov's)
         MatrixMultiply matrix_multiply;
         double polar_cutoff;         // < 0: automatic, 0: off (see cut_negligible_latitudes)
-        std::string write;           // the tables, to this file
-        bool export_tables;          // the tables, in a Legendre cache (see exported)
+        std::string write;           // the cache (the tables if any, and wisdom), to this file
+        bool export_cache;           // the cache, in memory (see exported)
+        std::string wisdom;          // FFT wisdom to cache (see TransMPCache.h)
         LegendreOnTheFly::Options otf;  // fused products, and the instruction set of all kernels
         int otf_blas_rows{16};       // the fewest rows multiplied by BLAS in fp64 (if available)
         int otf_tile{32};            // latitudes per tile (BLAS)
     };
 
     /// The options of a configuration (see TransMP), validated
-    /// @param cache if the transform is given a Legendre cache
-    static Options options(const eckit::Configuration&, bool cache);
+    /// @param cache_tables if the transform is given a cache with tables
+    static Options options(const eckit::Configuration&, bool cache_tables);
 
-    /// @param cache tables to use (if any), which must outlive this
-    Legendre(const Geometry&, int truncation, Precision, const TransCacheEntry& cache, const Options&);
+    /// @param cache whose tables to use (if any), which must outlive this
+    Legendre(const Geometry&, int truncation, Precision, const CacheContents& cache, const Options&);
 
     /// Inverse Legendre transform, in the working precision Value: the Fourier coefficients (laid out by fourier_index)
     /// at the nlats rows of the grid, from spectral coefficients
@@ -76,7 +78,7 @@ public:
 
     bool on_the_fly() const { return bool(otf_); }
 
-    /// The tables computed, if asked to export them
+    /// The cache, if asked to export it
     const Cache& exported() const { return exported_; }
 
 private:
@@ -100,7 +102,7 @@ private:
     }
 
     template <typename Value>
-    void setup_tables(Tables<Value>&, const TransCacheEntry& cache, const Options&);
+    void setup_tables(Tables<Value>&, const CacheContents& cache, const Options&);
 
     template <typename Value>
     void cut_negligible_latitudes(const Tables<Value>&, double cutoff);

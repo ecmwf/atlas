@@ -74,7 +74,8 @@ std::vector<double> random_spectra(int T, int nb_fields, unsigned seed) {
     return sp;
 }
 
-std::string fft_backend;  // empty: the atlas default
+std::string fft_backend;   // empty: the atlas default
+std::string mp_fft;        // "mp" only; empty: fft_backend
 
 util::Config trans_config(const std::string& backend, const std::string& precision, const std::string& matrix_multiply,
                           const std::string& polar_cutoff = "") {
@@ -84,6 +85,9 @@ util::Config trans_config(const std::string& backend, const std::string& precisi
     }
     if (backend == "mp") {
         config.set("precision", precision);
+        if (not mp_fft.empty()) {
+            config.set("fft", mp_fft);
+        }
         if (not polar_cutoff.empty()) {
             config.set("polar_cutoff", polar_cutoff);
         }
@@ -129,6 +133,7 @@ public:
         add_option(new SimpleOption<bool>("white", "random spectra of amplitude independent of n (default: 1/(n+1))"));
         add_option(new SimpleOption<std::string>("fft", "FFT backend, FFTW or pocketfft, also for the reference "
                                                         "(default: atlas default)"));
+        add_option(new SimpleOption<std::string>("mp_fft", "FFT backend of mp only, e.g. fftw-measure (default: --fft)"));
         add_option(new SimpleOption<std::string>("area",
                                                  "regional transform to the grid cropped to North/West/South/East "
                                                  "(default: global)"));
@@ -185,6 +190,7 @@ int Tool::execute(const Args& args) {
     const auto cutoff     = args.getString("polar_cutoff", "");
     white_spectra       = args.getBool("white", false);
     fft_backend         = args.getString("fft", "");
+    mp_fft              = args.getString("mp_fft", "");
     const auto config   = trans_config(backend, precision, mm, cutoff);
 
     auto start = clock_type::now();
@@ -319,6 +325,7 @@ int Tool::execute(const Args& args) {
                     << " T=" << T << " backend=" << backend << " precision=" << (backend == "mp" ? precision : "fp64")
                     << " matrix_multiply=" << (mm.empty() ? "default" : mm)
                     << " polar_cutoff=" << (cutoff.empty() ? "auto" : cutoff)
+                    << " mp_fft=" << (mp_fft.empty() ? "default" : mp_fft)
                     << " fields=" << nb_scalar << " vordiv=" << nb_vordiv
                     << " layout=" << (separate ? (pointers ? "pointers" : "separate") : "interleaved")
                     << " points=" << grid.size() << " cache_s=" << cache_s << " setup_s=" << setup_s

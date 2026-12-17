@@ -26,6 +26,7 @@
 #include "atlas/trans/LegendreCacheCreator.h"
 #include "atlas/trans/Trans.h"
 #include "atlas/trans/mp/TransMP.h"
+#include "atlas/trans/mp/TransMPCache.h"
 #include "atlas/util/Constants.h"
 #include "atlas/util/Earth.h"
 
@@ -40,6 +41,7 @@ namespace test {
 using trans::Cache;
 using trans::LegendreCacheCreator;
 using trans::Trans;
+using trans::mp::CacheContents;
 
 // (random_spectra: m = T zero, for the comparisons with "local", which ignores m = T of scalars transformed without
 // winds; "mp" transforms every m <= T, see test_trans_mp_formulation.cc)
@@ -413,7 +415,8 @@ CASE("mp Legendre cache: in the working precision, layout of local, padding zero
     auto split = [](const Cache& cache, auto value, int T, size_t nlats) {
         using Value = decltype(value);
         std::vector<double> values, padding;
-        auto* data = static_cast<const Value*>(cache.legendre().data());
+        const CacheContents contents(cache.legendre());
+        auto* data = static_cast<const Value*>(contents.tables);
         size_t pos = 0;
         const std::vector<bool> symmetries{true, false};
         for (bool symmetric : symmetries) {
@@ -424,7 +427,7 @@ CASE("mp Legendre cache: in the working precision, layout of local, padding zero
                 pos += (n + 7) / 8 * 8;
             }
         }
-        EXPECT(pos * sizeof(Value) == cache.legendre().size());
+        EXPECT(pos * sizeof(Value) == contents.tables_bytes);
         return std::make_pair(values, padding);
     };
     auto bytes = [](const Cache& cache) {
@@ -438,8 +441,9 @@ CASE("mp Legendre cache: in the working precision, layout of local, padding zero
         Grid grid(gridname);
         const size_t nlats = size_t(StructuredGrid(grid).ny() + 1) / 2;
 
-        LegendreCacheCreator mp_creator(grid, T, mp("fp64"));
-        LegendreCacheCreator mp32_creator(grid, T, mp("fp32"));
+        const util::Config table("legendre", "table");
+        LegendreCacheCreator mp_creator(grid, T, mp("fp64") | table);
+        LegendreCacheCreator mp32_creator(grid, T, mp("fp32") | table);
         LegendreCacheCreator local_creator(grid, T, option::type("local"));
         EXPECT(mp_creator.supported());
         EXPECT(mp_creator.uid() != local_creator.uid());
@@ -448,8 +452,9 @@ CASE("mp Legendre cache: in the working precision, layout of local, padding zero
         Cache mp_cache    = mp_creator.create();
         Cache mp32_cache  = mp32_creator.create();
         Cache local_cache = local_creator.create();
-        EXPECT(mp_cache.legendre().size() == local_cache.legendre().size());
-        EXPECT(2 * mp32_cache.legendre().size() == mp_cache.legendre().size());
+        const size_t tables_bytes = CacheContents(mp_cache.legendre()).tables_bytes;
+        EXPECT(tables_bytes == local_cache.legendre().size());
+        EXPECT(2 * CacheContents(mp32_cache.legendre()).tables_bytes == tables_bytes);
 
         // layout of local: values agree to rounding; padding zero (in local uninitialised); caches reproducible
         const auto mp_split      = split(mp_cache, double(), T, nlats);
@@ -704,10 +709,10 @@ CASE("mp rejects unsupported configurations") {
     std::vector<double> gp(2), sp(nb_spectral(15, 1));
     EXPECT_THROWS(Trans(unstructured, 15, mp("fp64")).dirtrans(1, gp.data(), sp.data()));
 
-    // a Legendre cache written over an existing file
+    // a Legendre cache written over an existing file (of tables: on the fly there is nothing to write)
     const eckit::PathName existing("test_trans_mp_existing.legendre");
     existing.touch();
-    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | option::write_legendre(existing)));
+    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("legendre", "table") | option::write_legendre(existing)));
     existing.unlink();
 }
 
@@ -715,21 +720,25 @@ CASE("mp rejects unsupported configurations") {
 
 CASE("mp Legendre cache creator: Gaussian grids without projection, size of the working precision") {
     const int T = 31;
-    LegendreCacheCreator fp64(Grid("O32"), T, mp("fp64"));
-    LegendreCacheCreator fp32(Grid("O32"), T, mp("fp32"));
+    const util::Config table("legendre", "table");  // (caches hold tables only if the transform uses them)
+    LegendreCacheCreator fp64(Grid("O32"), T, mp("fp64") | table);
+    LegendreCacheCreator fp32(Grid("O32"), T, mp("fp32") | table);
     EXPECT(fp64.supported());
-    EXPECT(fp64.estimate() == 2 * fp32.estimate());
-    EXPECT(LegendreCacheCreator(Grid("O32"), 3999, mp()).estimate() == size_t(3999) * 3999 * 3999 / 2 * 8);
+    const size_t trailer = sizeof(trans::mp::CacheTrailer);  // (after the tables, see test_trans_mp_cache.cc)
+    EXPECT(fp64.estimate() - trailer == 2 * (fp32.estimate() - trailer));
+    EXPECT(LegendreCacheCreator(Grid("O32"), 3999, mp() | table).estimate() ==
+           size_t(3999) * 3999 * 3999 / 2 * 8 + trailer);
 
     // identifiers of what changes the tables
     EXPECT(fp64.uid() != fp32.uid());
-    const auto belousov = LegendreCacheCreator(Grid("O32"), T, mp() | util::Config("legendre_tables", "belousov")).uid();
+    const auto belousov =
+        LegendreCacheCreator(Grid("O32"), T, mp() | table | util::Config("legendre_tables", "belousov")).uid();
     EXPECT(fp64.uid() != belousov);
 
     // the method of the tables from the environment, unless configured
     ::setenv("ATLAS_TRANS_MP_LEGENDRE_TABLES", "belousov", 1);
-    EXPECT(LegendreCacheCreator(Grid("O32"), T, mp()).uid() == belousov);
-    EXPECT(LegendreCacheCreator(Grid("O32"), T, mp() | util::Config("legendre_tables", "recurrence")).uid() ==
+    EXPECT(LegendreCacheCreator(Grid("O32"), T, mp() | table).uid() == belousov);
+    EXPECT(LegendreCacheCreator(Grid("O32"), T, mp() | table | util::Config("legendre_tables", "recurrence")).uid() ==
            fp64.uid());
     ::unsetenv("ATLAS_TRANS_MP_LEGENDRE_TABLES");
 

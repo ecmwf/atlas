@@ -49,12 +49,27 @@ struct SpectralFields;
 ///   - "blas": BLAS GEMM (dgemm/sgemm), requires atlas with BLAS
 /// - "polar_cutoff": polar latitudes skipped, per zonal wavenumber, where its Legendre polynomials are all below a
 ///   threshold: "auto" (default, see cut_negligible_latitudes), "off", or the threshold (a number >= 0, 0 as "off")
-/// - "fft": an FFT backend of the build (default "auto", see linalg/fft/Backend.h), or "OFF" (regular grids only: the
-///   Fourier series summed at each longitude, by a matrix product, as on regional grids that are not a crop of a global
-///   grid, whose rows FFTs cannot sample)
+/// - "fft": an FFT backend (see linalg/fft/Backend.h), or "OFF" (regular grids only: the Fourier series summed at
+///   each longitude, by a matrix product, as on regional grids that are not a crop of a global grid, whose rows FFTs
+///   cannot sample)
+///   - "auto" (default): the library's (ATLAS_LINALG_FFT_BACKEND), else the default of the build
+///   - "fftw-estimate" (or "FFTW"): FFTW with estimated plans, made in no time to speak of
+///   - "fftw-measure": FFTW with measured plans (see linalg::FFTWMeasure): FFTs 20-25% faster, of plans that take
+///     long to measure (O1280: 49 s, against 2 s) unless FFTW has wisdom of them, which a Legendre cache created
+///     with "fftw-measure" holds (O1280: 1.5 MB), and without which they are measured, with a warning. It requires
+///     FFTW with its threads library (for a thread-safe planner): without (e.g. MKL's FFTW interface) it is
+///     "fftw-estimate" and no wisdom is cached, with a warning if configured (not if it is the library's default)
+///   - "mkl", "pocketfft"
 /// - "precompute": unstructured grids, polynomials of all points precomputed (default false)
-/// - "write_legendre", "export_legendre", "warning": as "local"
-/// - "legendre": "on-the-fly" (default, unless given a Legendre cache) or "table" (default given a cache): the
+/// - "write_legendre", "export_legendre": the Legendre cache of the transform, written to a file (which must not
+///   exist) or held in memory (see LegendreCacheCreatorMP): the tables if "legendre" is "table", FFT wisdom if
+///   "fft" is "fftw-measure", and a trailer stating what there is (see TransMPCache.h); so a cache can hold
+///   tables, wisdom or both, and with neither there is nothing to cache: no file is written, nothing is held (see
+///   LegendreCacheCreator::cacheable). A transform given a cache uses what it holds of what it needs, and makes no
+///   cache (unless it computes tables the cache does not hold)
+/// - "warning": as "local"
+/// - "legendre": "on-the-fly" (default, unless given a Legendre cache with tables) or "table" (default given such a
+///   cache; without one the tables are computed): the
 ///   polynomials generated per zonal wavenumber as they are multiplied, instead of tables (see LegendreOnTheFly; no
 ///   memory nor cache for them, faster than tables for up to 4-8 fields): fused with the products in registers, rows
 ///   in blocks of ATLAS_TRANS_MP_OTF_BLOCK (default 4) by 4 ATLAS_TRANS_MP_OTF_NV latitudes (default 4 with AVX2,
@@ -67,9 +82,9 @@ struct SpectralFields;
 /// - "legendre_tables": the tables (and Legendre caches) computed by "recurrence" (default, the recurrence of
 ///   LegendreOnTheFly: 1.7x faster; polynomials within ~n u of exact near the poles, the transforms alike to their
 ///   rounding) or "belousov" (compute_legendre_polynomials, as "local": ~u)
-/// - the environment sets the defaults of "legendre", "legendre_tables" and "simd" (ATLAS_TRANS_MP_LEGENDRE,
-///   ATLAS_TRANS_MP_LEGENDRE_TABLES, ATLAS_TRANS_MP_SIMD; tests and benchmarks), and tunes the on-the-fly products
-///   (ATLAS_TRANS_MP_OTF_BLOCK, _NV, _BLAS, _TILE, as above)
+/// - the environment sets the defaults of "legendre", "legendre_tables", "fft" and "simd"
+///   (ATLAS_TRANS_MP_LEGENDRE, ATLAS_TRANS_MP_LEGENDRE_TABLES, ATLAS_LINALG_FFT_BACKEND, ATLAS_TRANS_MP_SIMD; tests
+///   and benchmarks), and tunes the on-the-fly products (ATLAS_TRANS_MP_OTF_BLOCK, _NV, _BLAS, _TILE, as above)
 ///
 /// Direct transforms (Gaussian quadrature, with the Legendre tables and products of the inverse transforms):
 /// - "dirtrans_accumulation": precision fp32, "fp64" (default: the products of the fp32 polynomials accumulated in
@@ -266,7 +281,7 @@ private:
 
     bool warning() const;
 
-    // The Legendre tables computed, if asked to export them ("export_legendre")
+    // The Legendre cache, if asked to export it ("export_legendre")
     Cache export_legendre() const;
     friend class LegendreCacheCreatorMP;
 

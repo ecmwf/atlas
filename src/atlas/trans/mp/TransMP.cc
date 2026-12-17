@@ -25,6 +25,7 @@
 #include "atlas/trans/detail/TransFactory.h"
 #include "atlas/trans/local/VorDivToUVLocal.h"
 #include "atlas/trans/mp/LegendrePolynomialsMP.h"
+#include "atlas/trans/mp/TransMPCache.h"
 #include "atlas/trans/mp/TransMPDetail.h"
 #include "atlas/trans/mp/TransMPFourier.h"
 #include "atlas/trans/mp/TransMPGeometry.h"
@@ -86,10 +87,11 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
     ATLAS_ASSERT_MSG(truncation_ > 0, "TransMP: truncation " + std::to_string(truncation_) + " is not > 0");
 
     // (the options of every part are validated, whichever the grid)
-    auto fft                    = Fourier::backend(config);
-    const auto legendre_options = Legendre::options(config, cache.legendre().data() != nullptr);
-    regional_                   = std::make_unique<Regional>(*this, config);
-    vordiv_                     = std::make_unique<VorDiv>(truncation_);
+    const CacheContents contents(cache.legendre());
+    auto fft              = Fourier::backend(config);
+    auto legendre_options = Legendre::options(config, contents.tables != nullptr);
+    regional_             = std::make_unique<Regional>(*this, config);
+    vordiv_               = std::make_unique<VorDiv>(truncation_);
 
     if (mpi::size() > 1) {
         ATLAS_THROW_EXCEPTION("TransMP: one MPI task only");
@@ -123,9 +125,13 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
         return;
     }
 
+    // (the FFTs first: the wisdom of their plans, if any, goes into the cache written or exported with the tables)
     geometry_ = std::make_unique<Geometry>(grid, domain, grid_, truncation_);
-    legendre_ = std::make_unique<Legendre>(*geometry_, truncation_, precision_, cache.legendre(), legendre_options);
-    fourier_  = std::make_unique<Fourier>(grid_, *geometry_, truncation_, std::move(fft));
+    fourier_  = std::make_unique<Fourier>(grid_, *geometry_, truncation_, std::move(fft), contents.wisdom);
+    if (legendre_options.export_cache || not legendre_options.write.empty()) {
+        legendre_options.wisdom = fourier_->wisdom();
+    }
+    legendre_ = std::make_unique<Legendre>(*geometry_, truncation_, precision_, contents, legendre_options);
 
     Log::debug() << "TransMP set up with:\n"
                  << " - grid: " << grid.name() << '\n'
@@ -140,7 +146,8 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
     }
     Log::debug() << " - fft: " << fourier_->backend() << '\n'
                  << " - matrix_multiply: " << config.getString("matrix_multiply", "auto") << '\n'
-                 << " - legendre_cache: " << std::boolalpha << (cache.legendre().data() != nullptr) << '\n'
+                 << " - legendre_cache: " << std::boolalpha << (cache.legendre().data() != nullptr) << " (tables "
+                 << (contents.tables != nullptr) << ", FFT wisdom " << (contents.wisdom != nullptr) << ")\n"
                  << " - legendre: " << (legendre_->on_the_fly() ? "on-the-fly" : "table") << '\n'
                  << " - simd: " << to_string(legendre_options.otf.instruction_set) << std::endl;
 }

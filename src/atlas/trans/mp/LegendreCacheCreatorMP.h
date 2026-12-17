@@ -37,6 +37,12 @@ public:
 
     size_t estimate() const override;
 
+    /// If the cache holds anything: Legendre tables ("legendre": "table") or the wisdom of an FFT that has any
+    /// ("fft": "fftw-measure", where available). If not (the default: polynomials on the fly, FFTs without wisdom)
+    /// nothing is created: create(path) writes no file, create() is an empty Cache (as Cache(): a transform given it
+    /// is as one given none), estimate() is 0
+    bool cacheable() const override;
+
 private:
     const Grid grid_;
     const int truncation_;
