@@ -16,6 +16,7 @@
 #include "atlas/meshgenerator/detail/HealpixMeshGenerator.h"
 #include "atlas/meshgenerator/detail/MeshGeneratorFactory.h"
 #include "atlas/meshgenerator/detail/NodalCubedSphereMeshGenerator.h"
+#include "atlas/meshgenerator/detail/RegularMeshGenerator.h"
 #include "atlas/meshgenerator/detail/StructuredMeshGenerator.h"
 
 using atlas::Mesh;
@@ -34,6 +35,7 @@ void force_link() {
             MeshGeneratorBuilder<meshgenerator::DelaunayMeshGenerator>();
             MeshGeneratorBuilder<meshgenerator::HealpixMeshGenerator>();
             MeshGeneratorBuilder<meshgenerator::NodalCubedSphereMeshGenerator>();
+            MeshGeneratorBuilder<meshgenerator::RegularMeshGenerator>();
         }
     } link;
 }
