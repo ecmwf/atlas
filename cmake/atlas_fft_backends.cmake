@@ -1,6 +1,6 @@
 ### The FFT backends of the build (see atlas/linalg/fft/Backend.h), and which of them is the default
 
-foreach( _feature FFTW FFTW_THREADS MKL_FFT POCKETFFT )
+foreach( _feature FFTW FFTW_THREADS FFTW_SINGLE FFTW_SINGLE_THREADS MKL_FFT POCKETFFT )
     if( NOT atlas_HAVE_${_feature} )
         set( atlas_HAVE_${_feature} 0 )
     endif()

@@ -757,6 +757,7 @@ linalg/fft/Backend.h
 linalg/fft/Backend.cc
 linalg/fft/FFT.h
 linalg/fft/FFTW.cc
+linalg/fft/FFTWFunctions.h
 linalg/fft/FFTWMeasure.h
 linalg/fft/FFTWMeasure.cc
 linalg/fft/FFTWPlanner.h
@@ -1041,6 +1042,7 @@ ecbuild_add_library( TARGET atlas
     ${CGAL_LIBRARIES}
     ${FFTW_LIBRARIES}
     ${FFTW_THREADS_LIBRARIES}
+    ${FFTW_SINGLE_LIBRARIES}
     ${ATLAS_MKL_FFT_LIBRARIES}
     ${PROJ_LIBRARIES}
     ${QHULL_LIBRARIES}

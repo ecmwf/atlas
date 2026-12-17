@@ -43,6 +43,9 @@ bool available(const std::string& name);
 /// If a backend (by name or alias) has wisdom of its plans (see linalg::FFT::wisdom)
 bool has_wisdom(const std::string& name);
 
+/// If a backend (by name or alias) has transforms in single precision (fp32) in this build
+bool has_fp32(const std::string& name);
+
 /// The default backend of this build
 const std::string& build_default();
 

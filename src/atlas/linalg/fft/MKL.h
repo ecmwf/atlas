@@ -51,6 +51,15 @@ private:
     void do_plan_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const override;
     void do_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const override;
 
+    void do_plan_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out,
+                                  std::complex<float>* in, float* out) const override;
+    void do_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out, std::complex<float>* in,
+                             float* out) const override;
+    void do_plan_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in,
+                                  std::complex<float>* out) const override;
+    void do_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in,
+                             std::complex<float>* out) const override;
+
     struct Descriptors;
     const std::unique_ptr<Descriptors> descriptors_;
 };

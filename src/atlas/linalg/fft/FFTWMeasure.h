@@ -35,7 +35,7 @@ namespace atlas::linalg {
 ///
 /// Only in builds with FFTW itself and its threads library (ATLAS_HAVE_FFTW_THREADS; not with the FFTW interface of
 /// a vendor library, which has no wisdom), where fft::create makes it: elsewhere this is not constructed, forget()
-/// does nothing and nothing is planned().
+/// does nothing and nothing is planned(). In single precision (fp32), with libfftw3f and its threads library as well.
 class FFTWMeasure : public FFT {
 public:
     static const std::string& static_type() {
@@ -75,6 +75,15 @@ private:
                              double* in, std::complex<double>* out) const override;
     void do_plan_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const override;
     void do_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const override;
+
+    void do_plan_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out,
+                                  std::complex<float>* in, float* out) const override;
+    void do_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out, std::complex<float>* in,
+                             float* out) const override;
+    void do_plan_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in,
+                                  std::complex<float>* out) const override;
+    void do_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in,
+                             std::complex<float>* out) const override;
 
     struct Plans;
     const std::unique_ptr<Plans> plans_;

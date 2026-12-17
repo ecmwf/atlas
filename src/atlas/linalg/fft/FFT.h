@@ -96,6 +96,36 @@ public:
         do_forward_r2c(size_in, in, out);
     }
 
+    // As above, in single precision (fp32): of the backends that have it in this build (see fft::has_fp32), an error
+    // with the others
+    void plan_inverse_c2r_many(size_t howmany, size_t size_out, std::complex<float>* in, float* out) const {
+        do_plan_inverse_c2r_many(howmany, size_out, size_out / 2 + 1, size_out, in, out);
+    }
+    void inverse_c2r_many(size_t howmany, size_t size_out, std::complex<float>* in, float* out) const {
+        do_inverse_c2r_many(howmany, size_out, size_out / 2 + 1, size_out, in, out);
+    }
+    void inverse_c2r_many(size_t howmany, size_t /*size_in*/, size_t size_out, size_t dist_in, size_t dist_out, std::complex<float>* in, float* out) const {
+        do_inverse_c2r_many(howmany, size_out, dist_in, dist_out, in, out);
+    }
+    void plan_inverse_c2r(size_t size_out, std::complex<float>* in, float* out) const {
+        plan_inverse_c2r_many(1, size_out, in, out);
+    }
+    void inverse_c2r(size_t size_out, std::complex<float>* in, float* out) const {
+        inverse_c2r_many(1, size_out, in, out);
+    }
+    void plan_forward_r2c_many(size_t howmany, size_t size_in, float* in, std::complex<float>* out) const {
+        do_plan_forward_r2c_many(howmany, size_in, size_in, size_in / 2 + 1, in, out);
+    }
+    void forward_r2c_many(size_t howmany, size_t size_in, float* in, std::complex<float>* out) const {
+        do_forward_r2c_many(howmany, size_in, size_in, size_in / 2 + 1, in, out);
+    }
+    void plan_forward_r2c(size_t size_in, float* in, std::complex<float>* out) const {
+        plan_forward_r2c_many(1, size_in, in, out);
+    }
+    void forward_r2c(size_t size_in, float* in, std::complex<float>* out) const {
+        forward_r2c_many(1, size_in, in, out);
+    }
+
 private:
 
     virtual void do_plan_inverse_c2r_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, std::complex<double>* in, double* out) const = 0;
@@ -107,6 +137,12 @@ private:
     virtual void do_plan_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const = 0;
     virtual void do_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const = 0;
 
+protected:
+    // Single precision (one series: howmany 1); not implemented by default
+    virtual void do_plan_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out, std::complex<float>* in, float* out) const;
+    virtual void do_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out, std::complex<float>* in, float* out) const;
+    virtual void do_plan_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in, std::complex<float>* out) const;
+    virtual void do_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in, std::complex<float>* out) const;
 };
 
 /// "fftw-estimate": FFTW (or a vendor library's FFTW interface, as the build found) with estimated plans (FFTW_ESTIMATE)
@@ -129,6 +165,11 @@ private:
     void do_forward_r2c_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, double* in, std::complex<double>* out) const override;
     void do_plan_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const override;
     void do_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const override;
+
+    void do_plan_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out, std::complex<float>* in, float* out) const override;
+    void do_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out, std::complex<float>* in, float* out) const override;
+    void do_plan_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in, std::complex<float>* out) const override;
+    void do_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in, std::complex<float>* out) const override;
 
 private:
     struct FFTW_Plans;
@@ -153,6 +194,11 @@ private:
     void do_forward_r2c_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, double* in, std::complex<double>* out) const override;
     void do_plan_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const override;
     void do_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const override;
+
+    void do_plan_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out, std::complex<float>* in, float* out) const override;
+    void do_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out, std::complex<float>* in, float* out) const override;
+    void do_plan_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in, std::complex<float>* out) const override;
+    void do_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in, std::complex<float>* out) const override;
 };
 
 } // namespace atlas::linalg

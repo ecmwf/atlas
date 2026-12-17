@@ -60,15 +60,16 @@ struct Backend {
     std::string name;
     std::string alias;  // another name it goes by, if any
     bool wisdom;
+    bool fp32;  // in single precision too
     Create create;  // none if not of this build
 };
 
 const std::vector<Backend>& backends() {
     static const std::vector<Backend> all{
-        {FFTW::static_type(), "FFTW", false, fftw_estimate},
-        {FFTWMeasure::static_type(), "", true, fftw_measure},
-        {MKL::static_type(), "mkl-fftw", false, mkl},
-        {pocketfft::static_type(), "", false, pocket_fft},
+        {FFTW::static_type(), "FFTW", false, ATLAS_HAVE_FFTW_SINGLE, fftw_estimate},
+        {FFTWMeasure::static_type(), "", true, ATLAS_HAVE_FFTW_SINGLE_THREADS, fftw_measure},
+        {MKL::static_type(), "mkl-fftw", false, true, mkl},
+        {pocketfft::static_type(), "", false, true, pocket_fft},
     };
     return all;
 }
@@ -118,6 +119,11 @@ bool available(const std::string& name) {
 bool has_wisdom(const std::string& name) {
     const Backend* backend = find(name);
     return backend != nullptr && backend->wisdom;
+}
+
+bool has_fp32(const std::string& name) {
+    const Backend* backend = find(name);
+    return backend != nullptr && backend->create != nullptr && backend->fp32;
 }
 
 // (CMake has checked that it is a backend of the build, if the build has any)
@@ -175,3 +181,33 @@ std::unique_ptr<FFT> create(const std::string& request) {
 }
 
 }  // namespace atlas::linalg::fft
+
+// --------------------------------------------------------------------------------------------------------------------
+
+namespace atlas::linalg {
+
+namespace {
+
+[[noreturn]] void no_fp32(const FFT& fft) {
+    ATLAS_THROW_EXCEPTION("FFT backend \"" << fft.type() << "\" has no single precision (fp32) in this build of atlas");
+}
+
+}  // namespace
+
+void FFT::do_plan_inverse_c2r_many(size_t, size_t, size_t, size_t, std::complex<float>*, float*) const {
+    no_fp32(*this);
+}
+
+void FFT::do_inverse_c2r_many(size_t, size_t, size_t, size_t, std::complex<float>*, float*) const {
+    no_fp32(*this);
+}
+
+void FFT::do_plan_forward_r2c_many(size_t, size_t, size_t, size_t, float*, std::complex<float>*) const {
+    no_fp32(*this);
+}
+
+void FFT::do_forward_r2c_many(size_t, size_t, size_t, size_t, float*, std::complex<float>*) const {
+    no_fp32(*this);
+}
+
+}  // namespace atlas::linalg

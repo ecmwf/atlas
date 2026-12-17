@@ -38,6 +38,7 @@ void check(const MKL_LONG status, const char* what) {
 }
 
 struct Transform {
+    bool fp32;     // single precision (or double)
     bool inverse;  // c2r (or r2c)
     MKL_LONG n;    // real values of each transform
     MKL_LONG howmany;
@@ -45,7 +46,7 @@ struct Transform {
     MKL_LONG dist_out;
 };
 
-using Key = std::tuple<bool, MKL_LONG, MKL_LONG, MKL_LONG, MKL_LONG>;
+using Key = std::tuple<bool, bool, MKL_LONG, MKL_LONG, MKL_LONG, MKL_LONG>;
 
 // A committed descriptor of real transforms in one direction, between n real values and n / 2 + 1 complex values
 // (conjugate-even storage, as FFTW's r2c/c2r), out of place. It is of one direction because the distances between
@@ -53,8 +54,10 @@ using Key = std::tuple<bool, MKL_LONG, MKL_LONG, MKL_LONG, MKL_LONG>;
 struct Descriptor {
     explicit Descriptor(const Transform& t) {
         ATLAS_TRACE("MKL: descriptor");
-        // (the function behind the macro DftiCreateDescriptor, for double precision and one dimension)
-        check(DftiCreateDescriptor_d_1d(&handle, DFTI_REAL, t.n), "DftiCreateDescriptor");
+        // (the functions behind the macro DftiCreateDescriptor, for each precision and one dimension)
+        check(t.fp32 ? DftiCreateDescriptor_s_1d(&handle, DFTI_REAL, t.n)
+                     : DftiCreateDescriptor_d_1d(&handle, DFTI_REAL, t.n),
+              "DftiCreateDescriptor");
         check(DftiSetValue(handle, DFTI_PLACEMENT, DFTI_NOT_INPLACE), "DFTI_PLACEMENT");
         check(DftiSetValue(handle, DFTI_CONJUGATE_EVEN_STORAGE, DFTI_COMPLEX_COMPLEX), "DFTI_CONJUGATE_EVEN_STORAGE");
         check(DftiSetValue(handle, DFTI_PACKED_FORMAT, DFTI_CCE_FORMAT), "DFTI_PACKED_FORMAT");
@@ -79,13 +82,13 @@ struct Descriptor {
     DFTI_DESCRIPTOR_HANDLE handle{nullptr};
 };
 
-Transform inverse(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out) {
-    return {true, eckit::into_signed<MKL_LONG>(size_out), eckit::into_signed<MKL_LONG>(howmany),
+Transform inverse(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out, bool fp32 = false) {
+    return {fp32, true, eckit::into_signed<MKL_LONG>(size_out), eckit::into_signed<MKL_LONG>(howmany),
             eckit::into_signed<MKL_LONG>(dist_in), eckit::into_signed<MKL_LONG>(dist_out)};
 }
 
-Transform forward(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out) {
-    return {false, eckit::into_signed<MKL_LONG>(size_in), eckit::into_signed<MKL_LONG>(howmany),
+Transform forward(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, bool fp32 = false) {
+    return {fp32, false, eckit::into_signed<MKL_LONG>(size_in), eckit::into_signed<MKL_LONG>(howmany),
             eckit::into_signed<MKL_LONG>(dist_in), eckit::into_signed<MKL_LONG>(dist_out)};
 }
 
@@ -96,7 +99,7 @@ Transform forward(size_t howmany, size_t size_in, size_t dist_in, size_t dist_ou
 // The descriptors this has used, made on first use; a committed descriptor computes on several threads at once
 struct MKL::Descriptors {
     DFTI_DESCRIPTOR_HANDLE get(const Transform& t) {
-        const Key key(t.inverse, t.n, t.howmany, t.dist_in, t.dist_out);
+        const Key key(t.fp32, t.inverse, t.n, t.howmany, t.dist_in, t.dist_out);
         std::lock_guard lock(mutex);
         auto it = descriptors.find(key);
         if (it == descriptors.end()) {
@@ -156,6 +159,30 @@ void MKL::do_forward_r2c_many(size_t howmany, size_t size_in, size_t /*size_out*
                               double* in, std::complex<double>* out) const {
     ATLAS_TRACE("MKL::forward_r2c");
     check(DftiComputeForward(descriptors_->get(forward(howmany, size_in, dist_in, dist_out)), in, out),
+          "DftiComputeForward");
+}
+
+void MKL::do_plan_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out,
+                                   std::complex<float>* /*in*/, float* /*out*/) const {
+    descriptors_->get(inverse(howmany, size_out, dist_in, dist_out, true));
+}
+
+void MKL::do_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out,
+                              std::complex<float>* in, float* out) const {
+    ATLAS_TRACE("MKL::inverse_c2r");
+    check(DftiComputeBackward(descriptors_->get(inverse(howmany, size_out, dist_in, dist_out, true)), in, out),
+          "DftiComputeBackward");
+}
+
+void MKL::do_plan_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* /*in*/,
+                                   std::complex<float>* /*out*/) const {
+    descriptors_->get(forward(howmany, size_in, dist_in, dist_out, true));
+}
+
+void MKL::do_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in,
+                              std::complex<float>* out) const {
+    ATLAS_TRACE("MKL::forward_r2c");
+    check(DftiComputeForward(descriptors_->get(forward(howmany, size_in, dist_in, dist_out, true)), in, out),
           "DftiComputeForward");
 }
 
