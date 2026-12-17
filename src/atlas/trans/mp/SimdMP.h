@@ -36,6 +36,7 @@
 #include <cstring>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #include "atlas/runtime/Exception.h"
 
@@ -103,7 +104,8 @@ inline InstructionSet instruction_set(const std::string& name) {
     if (name == "auto") {
         return detected;
     }
-    for (auto isa : {InstructionSet::scalar, InstructionSet::baseline, InstructionSet::avx2}) {
+    const std::vector<InstructionSet> all{InstructionSet::scalar, InstructionSet::baseline, InstructionSet::avx2};
+    for (const auto isa : all) {
         if (name == to_string(isa)) {
             if (isa > detected) {
                 ATLAS_THROW_EXCEPTION("TransMP: simd \"" << name << "\" not available (" << to_string(detected)

@@ -71,9 +71,5 @@ void compute_legendre_polynomials(
     const size_t leg_start_sym[],    // start indices for different zonal wave numbers, symmetric part
     const size_t leg_start_asym[]);  // start indices for different zonal wave numbers, asymmetric part
 
-// legendre polynomials for all latitudes
-
-// --------------------------------------------------------------------------------------------------------------------
-
 }  // namespace trans::mp
 }  // namespace atlas

@@ -104,17 +104,18 @@ ecbuild_add_test( TARGET atlas_test_trans_localcache
 )
 
 # the general tests (against the formulation, and of the caches) with the "mp" backend: on the fly (its default), and
-# tables
+# tables. test_transgeneral.cc includes the transi headers when atlas has ectrans (for its "ifs" cases), so these
+# targets link transi as the other test_transgeneral targets do (see above); "mp" itself does not use transi
 ecbuild_add_test( TARGET atlas_test_transgeneral_mp
   SOURCES   test_transgeneral.cc
-  LIBS      atlas
+  LIBS      atlas ${atlas_test_transgeneral_extra_libs}
   ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT} ATLAS_TEST_TRANS_BACKEND=mp
   CONDITION atlas_HAVE_ATLAS_TRANS
 )
 
 ecbuild_add_test( TARGET atlas_test_transgeneral_mp_tables
   SOURCES   test_transgeneral.cc
-  LIBS      atlas
+  LIBS      atlas ${atlas_test_transgeneral_extra_libs}
   ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT} ATLAS_TEST_TRANS_BACKEND=mp ATLAS_TRANS_MP_LEGENDRE=table
   CONDITION atlas_HAVE_ATLAS_TRANS
 )
@@ -149,14 +150,21 @@ ecbuild_add_test( TARGET atlas_test_trans_mp_tables
 )
 
 ecbuild_add_test( TARGET atlas_test_trans_mp_legendre
-  SOURCES   test_trans_mp_legendre.cc TransMPTestTools.h
+  SOURCES   test_trans_mp_legendre.cc
   LIBS      atlas
   ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
   CONDITION atlas_HAVE_ATLAS_TRANS
 )
 
 ecbuild_add_test( TARGET atlas_test_trans_mp_formulation
-  SOURCES   test_trans_mp_formulation.cc TransMPTestTools.h
+  SOURCES   test_trans_mp_formulation.cc
+  LIBS      atlas
+  ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
+  CONDITION atlas_HAVE_ATLAS_TRANS
+)
+
+ecbuild_add_test( TARGET atlas_test_trans_mp_interface
+  SOURCES   test_trans_mp_interface.cc
   LIBS      atlas
   ENVIRONMENT ${ATLAS_TEST_ENVIRONMENT}
   CONDITION atlas_HAVE_ATLAS_TRANS

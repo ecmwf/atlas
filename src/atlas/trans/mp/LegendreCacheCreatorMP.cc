@@ -16,12 +16,14 @@
 
 #include "eckit/types/FloatCompare.h"
 #include "eckit/utils/MD5.h"
+#include "eckit/utils/SafeCasts.h"
 
 #include "atlas/grid.h"
 #include "atlas/option.h"
 #include "atlas/runtime/Exception.h"
 #include "atlas/trans/Trans.h"
 #include "atlas/trans/mp/TransMP.h"
+#include "atlas/trans/mp/TransMPDetail.h"
 
 namespace atlas {
 namespace trans::mp {
@@ -33,7 +35,7 @@ static LegendreCacheCreatorBuilder<LegendreCacheCreatorMP> builder("mp");
 namespace {
 
 std::string truncate(const std::string& str) {
-    const int trunc = std::min(10ul, str.size());
+    const size_t trunc = std::min<size_t>(10, str.size());
     return str.substr(0, trunc);
 }
 
@@ -55,12 +57,13 @@ std::string hash(const Grid& grid) {
 std::string hash(const eckit::Configuration& config) {
     eckit::MD5 h;
 
-    // Add options and other unique keys
-    h << "flt" << config.getBool("flt", false);
-
-    // caches are in the transform working precision (fp64 caches keep the identifiers they had without it)
+    // what changes the tables: the working precision, and how they are computed (defaults not added)
     if (auto precision = config.getString("precision", "fp64"); precision != "fp64") {
         h << "precision" << precision;
+    }
+    if (auto tables = detail::option(config, "legendre_tables", "ATLAS_TRANS_MP_LEGENDRE_TABLES", "recurrence");
+        tables != "recurrence") {
+        h << "legendre_tables" << tables;
     }
 
     return truncate(h.digest());
@@ -145,13 +148,15 @@ void LegendreCacheCreatorMP::create(const std::string& path) const {
 Cache LegendreCacheCreatorMP::create() const {
     util::Config export_legendre("export_legendre", true);
     Trans tmp(grid_, truncation_, config_ | option::type("mp") | export_legendre);
-    auto impl = dynamic_cast<const TransMP*>(tmp.get());
-    return impl->export_legendre_;
+    const auto* impl = dynamic_cast<const TransMP*>(tmp.get());
+    ATLAS_ASSERT(impl != nullptr);
+    return impl->export_legendre();
 }
 
 size_t LegendreCacheCreatorMP::estimate() const {
     const size_t bytes = config_.getString("precision", "fp64") == "fp32" ? sizeof(float) : sizeof(double);
-    return size_t(truncation_ * truncation_ * truncation_) / 2 * bytes;
+    const size_t T = eckit::into_unsigned(truncation_);
+    return T * T * T / 2 * bytes;
 }
 
 

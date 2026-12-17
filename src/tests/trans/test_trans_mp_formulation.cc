@@ -50,9 +50,13 @@ struct Configuration {
 std::vector<Configuration> configurations() {
     std::vector<Configuration> c;
     for (const auto& simd : instruction_sets()) {
-        for (const std::string precision : {"fp64", "fp32"}) {
-            for (const auto& [legendre, tables] : std::vector<std::pair<std::string, std::string>>{
-                     {"table", "recurrence"}, {"table", "belousov"}, {"on-the-fly", "recurrence"}}) {
+        const std::vector<std::string> precisions{"fp64", "fp32"};
+        for (const std::string& precision : precisions) {
+            const std::vector<std::pair<std::string, std::string>> formulations{
+                {"table", "recurrence"}, {"table", "belousov"}, {"on-the-fly", "recurrence"}};
+            for (const auto& formulation : formulations) {
+                const std::string& legendre = formulation.first;
+                const std::string& tables   = formulation.second;
                 util::Config config = option::type("mp");
                 config.set("precision", precision);
                 config.set("legendre", legendre);
@@ -164,7 +168,8 @@ CASE("inverse transforms: spherical harmonics, regular and reduced Gaussian grid
     const auto sp = harmonic_spectra(h);
     for (const auto& c : configurations()) {
         for (const auto& gridname : gaussian_grids) {
-            for (bool cropped : {false, true}) {
+            const std::vector<bool> crops{false, true};
+            for (bool cropped : crops) {
                 const Grid global(gridname);
                 const Trans trans(global, cropped ? europe() : global.domain(), T, c.config);
                 const auto gp  = invtrans(trans, sp, nb);
@@ -233,6 +238,29 @@ CASE("direct transforms: the coefficients of spherical harmonics (Gaussian quadr
     }
 }
 
+CASE("grids not starting at longitude 0: inverse and direct transforms at their longitudes") {
+    // (the FFTs sample from longitude 0: the Fourier coefficients of such rows are rotated)
+    const auto h  = harmonics();
+    const int nb  = int(h.size());
+    const auto sp = harmonic_spectra(h);
+    const StructuredGrid gaussian(StructuredGrid::XSpace(grid::LinearSpacing(3.75, 363.75, 96, false)),
+                                  StructuredGrid::YSpace(grid::GaussianSpacing(48)));
+    for (const auto& c : configurations()) {
+        for (const Grid& grid : std::vector<Grid>{Grid("S64x32"), gaussian}) {  // (S64x32: no pole rows)
+            const Trans trans(grid, T, c.config);
+            EXPECT(max_relative_difference(invtrans(trans, sp, nb), harmonic_fields(grid, h)) < c.tolerance);
+        }
+
+        const Trans trans(gaussian, T, c.config);
+        const auto coefficients = dirtrans(trans, harmonic_fields(gaussian, h), nb);
+        double worst            = 0.;
+        for (size_t i = 0; i < coefficients.size(); ++i) {
+            worst = std::max(worst, std::abs(coefficients[i] - sp[i]));
+        }
+        EXPECT(worst < c.tolerance);
+    }
+}
+
 CASE("winds: rotational and divergent flows of degree 1, inverse (global and cropped) and direct") {
     const auto f = flows();
     const int nb = int(f.size());
@@ -244,7 +272,8 @@ CASE("winds: rotational and divergent flows of degree 1, inverse (global and cro
     }
     auto winds = [&](const Grid& grid) {  // u of each flow, then v of each flow
         std::vector<double> gp;
-        for (bool v : {false, true}) {
+        const std::vector<bool> vs{false, true};
+        for (bool v : vs) {
             for (const auto& x : f) {
                 for (const auto p : grid.lonlat()) {
                     gp.push_back((v ? x.v : x.u)(radians(p.lon()), radians(p.lat())));
@@ -255,7 +284,8 @@ CASE("winds: rotational and divergent flows of degree 1, inverse (global and cro
     };
     for (const auto& c : configurations()) {
         for (const auto& gridname : gaussian_grids) {
-            for (bool cropped : {false, true}) {
+            const std::vector<bool> crops{false, true};
+            for (bool cropped : crops) {
                 const Grid global(gridname);
                 const Trans trans(global, cropped ? europe() : global.domain(), T, c.config);
                 const auto gp  = invtrans_winds(trans, vor, div, nb);
@@ -265,7 +295,9 @@ CASE("winds: rotational and divergent flows of degree 1, inverse (global and cro
                             << std::endl;
                 EXPECT(worst < c.tolerance);
                 if (not cropped) {
-                    const auto [vor2, div2] = dirtrans_winds(trans, ref, nb);
+                    const auto vordiv2 = dirtrans_winds(trans, ref, nb);
+                    const auto& vor2   = vordiv2.first;
+                    const auto& div2   = vordiv2.second;
                     // relative to the coefficients (2 / (a sqrt(3)) and 1 / (a sqrt(3/2)))
                     const double scale = std::max(max_abs(vor), max_abs(div));
                     double err         = 0.;
@@ -289,7 +321,9 @@ CASE("round trips: spectral -> grid -> spectral, exact on regular Gaussian grids
 
         const auto vor          = random_spectra(Tr, 2, 2, true);
         const auto div          = random_spectra(Tr, 2, 3, true);
-        const auto [vor2, div2] = dirtrans_winds(trans, invtrans_winds(trans, vor, div, 2), 2);
+        const auto vordiv2      = dirtrans_winds(trans, invtrans_winds(trans, vor, div, 2), 2);
+        const auto& vor2        = vordiv2.first;
+        const auto& div2        = vordiv2.second;
         // (errors relative to the largest coefficient, amplified by a / n from vorticity/divergence to u, v)
         const double err = std::max(max_relative_difference(vor2, vor), max_relative_difference(div2, div));
         Log::info() << c.name << " winds: " << err << std::endl;
@@ -313,7 +347,8 @@ CASE("linear, field by field: many fields (scalars with winds) at once as each o
     const auto vor = random_spectra(Tr, nb_pairs, 2, true);
     const auto div = random_spectra(Tr, nb_pairs, 3, true);
     for (const auto& c : configurations()) {
-        for (const std::string gridname : {"F64", "O64"}) {
+        const std::vector<std::string> gridnames{"F64", "O64"};
+        for (const std::string& gridname : gridnames) {
             const Trans trans(Grid(gridname), Tr, c.config);
             const size_t ngp = size_t(trans.grid().size());
 

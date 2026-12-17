@@ -163,7 +163,10 @@ ATLAS_TRANS_MP_INLINE void recurrence(const Group& g, F&& f) {
         for (; i <= g.ni && scaled(); ++i) {
             if (i > 0) {
                 step(i);
-                for (int k = 0; k < NV; ++k) {  // rescaled (1) where e > 0 and |Q| >= 1
+                // rescaled (1) where e > 0 and |Q| >= 1: vector comparisons are lanes of 0 or -1 (all bits set) in GCC
+                // and Clang alike (their documented semantics), converted to -0. or -1. and negated; the compilers
+                // without them (Intel classic, NVHPC) take the scalar implementation (ATLAS_TRANS_MP_VECTORS)
+                for (int k = 0; k < NV; ++k) {
                     const V r = -__builtin_convertvector((q1[k] * q1[k] >= one) & (e[k] > zero), V);
                     const V s = (one - r) + r * down;  // (exact: 2^-900 - 1 would round to -1)
                     q1[k] *= s;
@@ -498,7 +501,7 @@ size_t LegendreOnTheFly::workspace_size(const int nrows) const {
 template <typename Value>
 void LegendreOnTheFly::columns(const int m, const int lat0, const int nb, Value sym[], Value asym[]) const {
     const Wavenumber k = wavenumber(m, lat0);
-    constexpr int G    = 16;
+    constexpr int G    = tile_group;
     std::vector<double> tile_sym;  // a group's tile, transposed to the columns
     std::vector<double> tile_asym;
     k.groups(
@@ -527,9 +530,9 @@ template <typename Value>
 void LegendreOnTheFly::tile(const int m, const int lat0, const int nb, const size_t ld, Value sym[],
                             Value asym[]) const {
     const Wavenumber k = wavenumber(m, lat0);
-    ATLAS_ASSERT(ld >= size_t(nb + 15) / 16 * 16);
+    ATLAS_ASSERT(ld >= tile_leading_dimension(nb));
     k.groups(
-        16, nb,
+        tile_group, nb,
         [&](int c0, int, const auto& group) {
 #if ATLAS_TRANS_MP_VECTORS
             dispatch<Tile<4, Value>>(k.isa, group, k.w, k.nsym, k.nasym, ld, sym + c0, asym + c0);

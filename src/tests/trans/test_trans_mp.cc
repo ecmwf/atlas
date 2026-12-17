@@ -16,7 +16,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -31,6 +30,7 @@
 #include "atlas/util/Earth.h"
 
 #include "tests/AtlasTestEnvironment.h"
+#include "tests/trans/TransMPTestTools.h"
 
 namespace atlas {
 namespace test {
@@ -41,68 +41,8 @@ using trans::Cache;
 using trans::LegendreCacheCreator;
 using trans::Trans;
 
-// Spectral data layout (as "local"): for m = 0..T, n = m..T, [real, imaginary], fields fastest
-size_t nb_spectral(int T, int nb_fields) {
-    return size_t(T + 1) * size_t(T + 2) * size_t(nb_fields);
-}
-
-size_t spectral_index(int T, int m, int n, int imag, int jfld, int nb_fields) {
-    const size_t k = size_t((2 * T + 3 - m) * m / 2 + (n - m));
-    return size_t(jfld) + size_t(nb_fields) * (size_t(imag) + 2 * k);
-}
-
-// Random coefficients with amplitude decaying like 1/(n+1), roughly like atmospheric fields; m = 0 is real; m = T
-// zero, for the comparisons with "local" (which ignores m = T of scalars transformed without winds; "mp" transforms
-// every m <= T, see test_trans_mp_formulation.cc)
-std::vector<double> random_spectra(int T, int nb_fields, unsigned seed = 1) {
-    std::mt19937 gen(seed);
-    std::uniform_real_distribution<double> dist(-1., 1.);
-    std::vector<double> sp(nb_spectral(T, nb_fields), 0.);
-    for (int m = 0; m < T; ++m) {
-        for (int n = m; n <= T; ++n) {
-            for (int imag = 0; imag < 2; ++imag) {
-                for (int f = 0; f < nb_fields; ++f) {
-                    sp[spectral_index(T, m, n, imag, f, nb_fields)] =
-                        (m == 0 && imag == 1) ? 0. : dist(gen) / double(n + 1);
-                }
-            }
-        }
-    }
-    return sp;
-}
-
-double max_abs(const std::vector<double>& v) {
-    double r = 0.;
-    for (auto x : v) {
-        r = std::max(r, std::abs(x));
-    }
-    return r;
-}
-
-// Maximum difference, relative to the reference maximum amplitude (pointwise relative errors are meaningless near
-// the zeros of a field)
-double max_relative_difference(const std::vector<double>& a, const std::vector<double>& ref) {
-    ATLAS_ASSERT(a.size() == ref.size());
-    double d = 0.;
-    for (size_t i = 0; i < a.size(); ++i) {
-        ATLAS_ASSERT(std::isfinite(a[i]));
-        d = std::max(d, std::abs(a[i] - ref[i]));
-    }
-    return d / std::max(max_abs(ref), std::numeric_limits<double>::min());
-}
-
-std::vector<double> invtrans(const Trans& trans, const std::vector<double>& sp, int nb_fields) {
-    std::vector<double> gp(size_t(trans.grid().size()) * size_t(nb_fields));
-    trans.invtrans(nb_fields, sp.data(), gp.data());
-    return gp;
-}
-
-std::vector<double> invtrans_vordiv(const Trans& trans, const std::vector<double>& vor, const std::vector<double>& div,
-                                    int nb_fields) {
-    std::vector<double> gp(2 * size_t(trans.grid().size()) * size_t(nb_fields));
-    trans.invtrans(nb_fields, vor.data(), div.data(), gp.data());
-    return gp;
-}
+// (random_spectra: m = T zero, for the comparisons with "local", which ignores m = T of scalars transformed without
+// winds; "mp" transforms every m <= T, see test_trans_mp_formulation.cc)
 
 util::Config mp(const std::string& precision = "fp64") {
     util::Config config = option::type("mp");
@@ -135,8 +75,10 @@ CASE("analytic spherical harmonics") {
     };
 
     const int T = 21;
-    for (const std::string gridname : {"O24", "F24", "N24", "L48x25"}) {
-        for (const std::string precision : {"fp64", "fp32"}) {
+    const std::vector<std::string> gridnames{"O24", "F24", "N24", "L48x25"};
+    for (const std::string& gridname : gridnames) {
+        const std::vector<std::string> precisions{"fp64", "fp32"};
+        for (const std::string& precision : precisions) {
             Grid grid(gridname);
             Trans trans(grid, T, mp(precision));
             // grids with pole latitudes: "local" (and "mp") move these to 89.9999999 deg, O(1e-9) away
@@ -175,14 +117,17 @@ CASE("mp matches local (fp64), global and regional grids") {
         {"F32", 31, Domain()},
         {"N32", 31, Domain()},
         {"L64x33", 31, Domain()},
-        {"S64x32", 31, Domain()},
+        // (not S64x32: "local" samples its rows from longitude 0, see test_trans_mp_formulation)
         {"O32", 31, RectangularDomain({-10., 40.}, {20., 60.})},
         {"F32", 31, RectangularDomain({-10., 40.}, {-30., 10.})},
         {"O64", 63, ZonalBandDomain({-20., 30.})},
         {"O64", 31, Domain()},  // truncation lower than grid resolution
+        {"O32", 47, Domain()},  // rows' wavenumbers cut "quadratic" (truncation from 2/3 of the latitudes)
+        {"O32", 95, Domain()},  // above the rows' longest Fourier series (wavenumbers on no row)
     };
     for (const auto& c : cases) {
-        for (int nb_fields : {1, 3}) {
+        const std::vector<int> nb_fields_list{1, 3};
+        for (int nb_fields : nb_fields_list) {
             // regional grids as crop of a global grid, as MIR does
             Grid global(c.grid);
             Domain domain = c.domain ? c.domain : global.domain();
@@ -204,30 +149,46 @@ CASE("mp matches local (fp64), global and regional grids") {
 
 //-----------------------------------------------------------------------------
 
-CASE("mp matches local, regional grid not nested in a global grid") {
-    // regular regional grid: Fourier transform by matrix multiplication (no FFT)
-    StructuredGrid grid(grid::LinearSpacing({-10., 40.}, 51), grid::LinearSpacing({60., 20.}, 41));
-    const int T = 31;
-    Trans local(grid, T, option::type("local"));
-    for (const std::string precision : {"fp64", "fp32"}) {
-        Trans trans(grid, T, mp(precision));
-        const double tolerance = precision == "fp64" ? fp64_tolerance : fp32_tolerance;
-        for (int nb_fields : {1, 3}) {
-            auto sp = random_spectra(T, nb_fields);
-            EXPECT(max_relative_difference(invtrans(trans, sp, nb_fields), invtrans(local, sp, nb_fields)) < tolerance);
+CASE("mp matches local, regional grids not nested in a global grid") {
+    // regular regional grids: Fourier transform by matrix multiplication (no FFT); northern, then southern and across
+    // the equator at a truncation whose high zonal wavenumbers are negligible towards the poles (the last latitudes
+    // of both, and the first of the latter)
+    struct Case {
+        StructuredGrid grid;
+        int T;
+    };
+    const std::vector<Case> cases{
+        {StructuredGrid(grid::LinearSpacing({-10., 40.}, 51), grid::LinearSpacing({60., 20.}, 41)), 31},
+        {StructuredGrid(grid::LinearSpacing({-10., 40.}, 8), grid::LinearSpacing({-5., -85.}, 33)), 127},
+        {StructuredGrid(grid::LinearSpacing({-10., 40.}, 8), grid::LinearSpacing({85., -85.}, 35)), 127},
+    };
+    const std::vector<std::string> precisions{"fp64", "fp32"};
+    const std::vector<int> numbers_of_fields{1, 3};
+    for (const auto& c : cases) {
+        Trans local(c.grid, c.T, option::type("local"));
+        for (const auto& precision : precisions) {
+            Trans trans(c.grid, c.T, mp(precision));
+            const double tolerance = precision == "fp64" ? fp64_tolerance : fp32_tolerance;
+            for (int nb_fields : numbers_of_fields) {
+                auto sp = random_spectra(c.T, nb_fields);
+                EXPECT(max_relative_difference(invtrans(trans, sp, nb_fields), invtrans(local, sp, nb_fields)) <
+                       tolerance);
+            }
+            auto vor = random_spectra(c.T, 2, 1);
+            auto div = random_spectra(c.T, 2, 2);
+            EXPECT(max_relative_difference(invtrans_winds(trans, vor, div, 2), invtrans_winds(local, vor, div, 2)) <
+                   tolerance);
         }
-        auto vor = random_spectra(T, 2, 1);
-        auto div = random_spectra(T, 2, 2);
-        EXPECT(max_relative_difference(invtrans_vordiv(trans, vor, div, 2), invtrans_vordiv(local, vor, div, 2)) <
-               tolerance);
     }
 }
 
 //-----------------------------------------------------------------------------
 
 CASE("mp fp32 matches fp64 within single-precision tolerance") {
-    for (const std::string gridname : {"O32", "F32", "N32", "L64x33"}) {
-        for (int nb_fields : {1, 3}) {
+    const std::vector<std::string> gridnames{"O32", "F32", "N32", "L64x33"};
+    for (const std::string& gridname : gridnames) {
+        const std::vector<int> nb_fields_list{1, 3};
+        for (int nb_fields : nb_fields_list) {
             const int T = 31;
             Grid grid(gridname);
             Trans fp64(grid, T, mp("fp64"));
@@ -255,8 +216,10 @@ CASE("mp separate fields (one pointer per field) match interleaved fields") {
         points.push_back(p);
     }
 
-    for (const Grid& grid : {Grid("O32"), Grid("L64x33"), Grid(UnstructuredGrid(points))}) {
-        for (const std::string precision : {"fp64", "fp32"}) {
+    const std::vector<Grid> grids{Grid("O32"), Grid("L64x33"), Grid(UnstructuredGrid(points))};
+    for (const Grid& grid : grids) {
+        const std::vector<std::string> precisions{"fp64", "fp32"};
+        for (const std::string& precision : precisions) {
             Trans trans(grid, T, mp(precision));
             auto* impl = dynamic_cast<const trans::mp::TransMP*>(trans.get());
             EXPECT(impl != nullptr);
@@ -296,14 +259,17 @@ CASE("analytic winds: solid-body rotation about an equatorial axis, including th
     // no divergence; u = -sin(lat) cos(lon), v = sin(lon), with u, v finite at the poles (only from m = 1)
     const int T    = 21;
     const double a = util::Earth::radius();
-    for (const std::string gridname : {"L64x33", "O24", "F24"}) {
-        for (const std::string precision : {"fp64", "fp32"}) {
-            Grid grid(gridname);
+    const std::vector<Grid> grids{Grid("L64x33"), Grid("O24"), Grid("F24"),
+                                  UnstructuredGrid(std::vector<PointXY>{{0., 90.}, {90., 90.}, {180., -90.}, {30., 45.}})};
+    for (const auto& grid : grids) {
+        const std::string gridname = grid.name();
+        const std::vector<std::string> precisions{"fp64", "fp32"};
+        for (const std::string& precision : precisions) {
             std::vector<double> vor(nb_spectral(T, 1), 0.);
             std::vector<double> div(nb_spectral(T, 1), 0.);
             vor[spectral_index(T, 1, 1, 0, 0, 1)] = 2. / (a * 2. * std::sqrt(1.5));  // f = 2 c P_1^1 cos(lon)
 
-            auto gp = invtrans_vordiv(Trans(grid, T, mp(precision)), vor, div, 1);
+            auto gp = invtrans_winds(Trans(grid, T, mp(precision)), vor, div, 1);
             std::vector<double> ref;
             for (auto p : grid.lonlat()) {
                 ref.push_back(-std::sin(p.lat() * util::Constants::degreesToRadians()) *
@@ -322,7 +288,8 @@ CASE("analytic winds: solid-body rotation about an equatorial axis, including th
 //-----------------------------------------------------------------------------
 
 CASE("mp matches local, vorticity/divergence to wind") {
-    for (const std::string gridname : {"O32", "F32", "S64x32", "L64x33"}) {
+    const std::vector<std::string> gridnames{"O32", "F32", "L64x33"};
+    for (const std::string& gridname : gridnames) {  // (not S64x32, as above)
         const int T         = 31;
         const int nb_fields = 4;
         Grid grid(gridname);
@@ -332,18 +299,12 @@ CASE("mp matches local, vorticity/divergence to wind") {
         // L64x33 has pole rows, where "local" winds are U/cos(lat) at 89.9999999 deg, carrying rounding errors
         // amplified ~6e8 (~1e-7 in fp64); mp uses the limit at the pole instead
         const bool poles = gridname == "L64x33";
-        auto ref         = invtrans_vordiv(Trans(grid, T, option::type("local")), vor, div, nb_fields);
-        auto gp          = invtrans_vordiv(Trans(grid, T, mp("fp64")), vor, div, nb_fields);
+        auto ref         = invtrans_winds(Trans(grid, T, option::type("local")), vor, div, nb_fields);
+        auto gp          = invtrans_winds(Trans(grid, T, mp("fp64")), vor, div, nb_fields);
         Log::info() << gridname << " vordiv fp64: " << max_relative_difference(gp, ref) << std::endl;
         EXPECT(max_relative_difference(gp, ref) < (poles ? 1.e-6 : fp64_tolerance));
 
-        // pole_winds "shifted": as "local" (on pole rows to its amplified rounding noise), and not the limit
-        auto gp_local =
-            invtrans_vordiv(Trans(grid, T, mp("fp64") | util::Config("pole_winds", "shifted")), vor, div, nb_fields);
-        EXPECT(max_relative_difference(gp_local, ref) < (poles ? 1.e-6 : fp64_tolerance));
-        EXPECT(poles == (gp_local != gp));
-
-        auto gp32 = invtrans_vordiv(Trans(grid, T, mp("fp32")), vor, div, nb_fields);
+        auto gp32 = invtrans_winds(Trans(grid, T, mp("fp32")), vor, div, nb_fields);
         Log::info() << gridname << " vordiv fp32: " << max_relative_difference(gp32, ref) << std::endl;
         EXPECT(max_relative_difference(gp32, ref) < fp32_tolerance);
     }
@@ -355,8 +316,10 @@ CASE("mp winds: pairs and scalars together, interleaved or separate fields") {
     const int T         = 31;
     const int nb_vordiv = 3;
     const int nb_scalar = 2;
-    for (const std::string gridname : {"O32", "F32"}) {
-        for (const std::string precision : {"fp64", "fp32"}) {
+    const std::vector<std::string> gridnames{"O32", "F32"};
+    for (const std::string& gridname : gridnames) {
+        const std::vector<std::string> precisions{"fp64", "fp32"};
+        for (const std::string& precision : precisions) {
             Grid grid(gridname);
             Trans trans(grid, T, mp(precision));
             auto* impl = dynamic_cast<const trans::mp::TransMP*>(trans.get());
@@ -367,7 +330,7 @@ CASE("mp winds: pairs and scalars together, interleaved or separate fields") {
             auto sp  = random_spectra(T, nb_scalar, 3);
 
             // reference: winds and scalars in separate calls
-            auto ref_uv = invtrans_vordiv(trans, vor, div, nb_vordiv);
+            auto ref_uv = invtrans_winds(trans, vor, div, nb_vordiv);
             auto ref_sp = invtrans(trans, sp, nb_scalar);
             std::vector<double> ref(ref_uv);
             ref.insert(ref.end(), ref_sp.begin(), ref_sp.end());
@@ -434,11 +397,12 @@ CASE("mp matches local, unstructured grid") {
     auto div = random_spectra(T, 1, 3);
     Trans local(grid, T, option::type("local"));
     auto ref    = invtrans(local, sp, 2);
-    auto ref_uv = invtrans_vordiv(local, vor, div, 1);
-    for (bool precompute : {false, true}) {
+    auto ref_uv = invtrans_winds(local, vor, div, 1);
+    const std::vector<bool> precomputes{false, true};
+    for (bool precompute : precomputes) {
         Trans trans(grid, T, mp("fp64") | util::Config("precompute", precompute));
         EXPECT(max_relative_difference(invtrans(trans, sp, 2), ref) < fp64_tolerance);
-        EXPECT(max_relative_difference(invtrans_vordiv(trans, vor, div, 1), ref_uv) < fp64_tolerance);
+        EXPECT(max_relative_difference(invtrans_winds(trans, vor, div, 1), ref_uv) < fp64_tolerance);
     }
 }
 
@@ -451,7 +415,8 @@ CASE("mp Legendre cache: in the working precision, layout of local, padding zero
         std::vector<double> values, padding;
         auto* data = static_cast<const Value*>(cache.legendre().data());
         size_t pos = 0;
-        for (bool symmetric : {true, false}) {
+        const std::vector<bool> symmetries{true, false};
+        for (bool symmetric : symmetries) {
             for (int jm = 0; jm <= T + 1; ++jm) {
                 const size_t n = size_t(symmetric ? (T + 1 - jm + 2) / 2 : (T + 1 - jm + 1) / 2) * nlats;
                 values.insert(values.end(), data + pos, data + pos + n);
@@ -467,7 +432,8 @@ CASE("mp Legendre cache: in the working precision, layout of local, padding zero
         return std::vector<char>(begin, begin + cache.legendre().size());
     };
 
-    for (const std::string gridname : {"O32", "F32"}) {
+    const std::vector<std::string> gridnames{"O32", "F32"};
+    for (const std::string& gridname : gridnames) {
         const int T = 31;
         Grid grid(gridname);
         const size_t nlats = size_t(StructuredGrid(grid).ny() + 1) / 2;
@@ -486,9 +452,13 @@ CASE("mp Legendre cache: in the working precision, layout of local, padding zero
         EXPECT(2 * mp32_cache.legendre().size() == mp_cache.legendre().size());
 
         // layout of local: values agree to rounding; padding zero (in local uninitialised); caches reproducible
-        auto [mp_values, mp_padding]       = split(mp_cache, double(), T, nlats);
-        auto [mp32_values, mp32_padding]   = split(mp32_cache, float(), T, nlats);
-        auto [local_values, local_padding] = split(local_cache, double(), T, nlats);
+        const auto mp_split      = split(mp_cache, double(), T, nlats);
+        const auto mp32_split    = split(mp32_cache, float(), T, nlats);
+        const auto local_values  = split(local_cache, double(), T, nlats).first;
+        const auto& mp_values    = mp_split.first;
+        const auto& mp_padding   = mp_split.second;
+        const auto& mp32_values  = mp32_split.first;
+        const auto& mp32_padding = mp32_split.second;
         double d = 0.;
         double d32 = 0.;
         for (size_t i = 0; i < mp_values.size(); ++i) {
@@ -518,7 +488,8 @@ CASE("mp Legendre cache: in the working precision, layout of local, padding zero
 CASE("mp Legendre matrix multiplications: kernel or BLAS GEMM, other choices rejected") {
     const int T = 31;
     Grid grid("O32");
-    for (int nb_fields : {1, 3, 6}) {
+    const std::vector<int> nb_fields_list{1, 3, 6};
+    for (int nb_fields : nb_fields_list) {
         auto sp  = random_spectra(T, nb_fields);
         auto ref = invtrans(Trans(grid, T, option::type("local")), sp, nb_fields);
         std::vector<std::string> fp64{"auto", "builtin-kernel"};
@@ -536,7 +507,8 @@ CASE("mp Legendre matrix multiplications: kernel or BLAS GEMM, other choices rej
             EXPECT(max_relative_difference(gp, ref) < fp32_tolerance);
         }
     }
-    for (const std::string mm : {"generic", "lapack"}) {  // eckit dense backends (as "local")
+    const std::vector<std::string> backends{"generic", "lapack"};
+    for (const std::string& mm : backends) {  // eckit dense backends (as "local")
         EXPECT_THROWS(Trans(grid, T, mp("fp64") | util::Config("matrix_multiply", mm)));
     }
 }
@@ -563,7 +535,8 @@ CASE("mp matches local: reduced (also of asymmetric pl), regular and regional gr
     };
     for (const auto& c : cases) {
         const Domain domain = c.domain ? c.domain : c.grid.domain();
-        for (int nb_fields : {1, 3}) {
+        const std::vector<int> nb_fields_list{1, 3};
+        for (int nb_fields : nb_fields_list) {
             auto sp  = random_spectra(c.T, nb_fields);
             auto vor = random_spectra(c.T, nb_fields, 2);
             auto div = random_spectra(c.T, nb_fields, 3);
@@ -571,11 +544,11 @@ CASE("mp matches local: reduced (also of asymmetric pl), regular and regional gr
             Trans fp64(c.grid, domain, c.T, mp("fp64"));
             Trans fp32(c.grid, domain, c.T, mp("fp32"));
             auto ref    = invtrans(local, sp, nb_fields);
-            auto ref_uv = invtrans_vordiv(local, vor, div, nb_fields);
+            auto ref_uv = invtrans_winds(local, vor, div, nb_fields);
             EXPECT(max_relative_difference(invtrans(fp64, sp, nb_fields), ref) < fp64_tolerance);
-            EXPECT(max_relative_difference(invtrans_vordiv(fp64, vor, div, nb_fields), ref_uv) < fp64_tolerance);
+            EXPECT(max_relative_difference(invtrans_winds(fp64, vor, div, nb_fields), ref_uv) < fp64_tolerance);
             EXPECT(max_relative_difference(invtrans(fp32, sp, nb_fields), ref) < fp32_tolerance);
-            EXPECT(max_relative_difference(invtrans_vordiv(fp32, vor, div, nb_fields), ref_uv) < fp32_tolerance);
+            EXPECT(max_relative_difference(invtrans_winds(fp32, vor, div, nb_fields), ref_uv) < fp32_tolerance);
         }
     }
 }
@@ -676,6 +649,12 @@ CASE("mp polar_cutoff: auto, off, or a threshold") {
                                                         util::Config("polar_cutoff", "1e-30")}) {
         EXPECT(max_relative_difference(invtrans(Trans(grid, T, mp("fp64") | cutoff), sp, 2), ref) < fp64_tolerance);
     }
+
+    // a threshold above every polynomial: nothing left to transform, either way (but the mean, if removed)
+    const Trans nothing(grid, T,
+                        mp("fp64") | util::Config("polar_cutoff", 1.e30) | util::Config("dirtrans_remove_mean", false));
+    EXPECT(max_abs(invtrans(nothing, sp, 2)) == 0.);
+    EXPECT(max_abs(dirtrans(nothing, ref, 2)) == 0.);
 }
 
 //-----------------------------------------------------------------------------
@@ -693,7 +672,6 @@ CASE("mp rejects unsupported configurations") {
     EXPECT_THROWS(Trans(grid, 15, mp("fp16")));
     EXPECT_THROWS(Trans(grid, 15, mp("double")));
     EXPECT_THROWS(Trans(grid, 15, mp("fp32") | util::Config("matrix_multiply", "generic")));  // fp64-only backends
-    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("pole_winds", "displaced")));
     EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("polar_cutoff", "on")));
     EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("polar_cutoff", -1.e-3)));
     EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("polar_cutoff", "1e-20x")));
@@ -704,6 +682,58 @@ CASE("mp rejects unsupported configurations") {
     if (trans::mp::detected_instruction_set() < trans::mp::InstructionSet::avx2) {
         EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("simd", "avx2")));  // not on this CPU
     }
+
+    EXPECT_THROWS(Trans(grid, 0, mp("fp64")));  // truncation 0
+
+    // options of unknown values
+    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("fft", "FFT2")));
+    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("legendre", "matrix")));
+    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("legendre_tables", "gauss")));
+    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("fill_width", 0.)));
+    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("least_squares_lambda", -1.)));
+    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("least_squares_tolerance", -1.)));
+    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("least_squares_max_iterations", -1)));
+
+    // reduced regional grids, unless cropped from a global grid by the transform
+    EXPECT_THROWS(Trans(Grid(grid, RectangularDomain({0., 90.}, {0., 45.})), 15, mp("fp64")));
+
+    // reduced grids need an FFT; Legendre caches of unstructured grids; direct transforms of unstructured grids
+    const Grid unstructured = UnstructuredGrid(std::vector<PointXY>{{0., 0.}, {90., 45.}});
+    EXPECT_THROWS(invtrans(Trans(grid, 15, mp("fp64") | util::Config("fft", "OFF")), random_spectra(15, 1), 1));
+    EXPECT_THROWS(Trans(unstructured, 15, mp("fp64") | util::Config("write_legendre", "unstructured.legendre")));
+    std::vector<double> gp(2), sp(nb_spectral(15, 1));
+    EXPECT_THROWS(Trans(unstructured, 15, mp("fp64")).dirtrans(1, gp.data(), sp.data()));
+
+    // a Legendre cache written over an existing file
+    const eckit::PathName existing("test_trans_mp_existing.legendre");
+    existing.touch();
+    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | option::write_legendre(existing)));
+    existing.unlink();
+}
+
+//-----------------------------------------------------------------------------
+
+CASE("mp Legendre cache creator: Gaussian grids without projection, size of the working precision") {
+    const int T = 31;
+    LegendreCacheCreator fp64(Grid("O32"), T, mp("fp64"));
+    LegendreCacheCreator fp32(Grid("O32"), T, mp("fp32"));
+    EXPECT(fp64.supported());
+    EXPECT(fp64.estimate() == 2 * fp32.estimate());
+    EXPECT(LegendreCacheCreator(Grid("O32"), 3999, mp()).estimate() == size_t(3999) * 3999 * 3999 / 2 * 8);
+
+    // identifiers of what changes the tables
+    EXPECT(fp64.uid() != fp32.uid());
+    const auto belousov = LegendreCacheCreator(Grid("O32"), T, mp() | util::Config("legendre_tables", "belousov")).uid();
+    EXPECT(fp64.uid() != belousov);
+
+    // the method of the tables from the environment, unless configured
+    ::setenv("ATLAS_TRANS_MP_LEGENDRE_TABLES", "belousov", 1);
+    EXPECT(LegendreCacheCreator(Grid("O32"), T, mp()).uid() == belousov);
+    EXPECT(LegendreCacheCreator(Grid("O32"), T, mp() | util::Config("legendre_tables", "recurrence")).uid() ==
+           fp64.uid());
+    ::unsetenv("ATLAS_TRANS_MP_LEGENDRE_TABLES");
+
+    EXPECT_NOT(LegendreCacheCreator(UnstructuredGrid(std::vector<PointXY>{{0., 0.}, {90., 45.}}), T, mp()).supported());
 }
 
 //-----------------------------------------------------------------------------

@@ -125,7 +125,8 @@ CASE("Legendre polynomials: closed forms (the definition), degrees up to 10, pol
     const int T = 10;
     for (const auto& g : generators) {
         std::vector<double> lats;
-        for (double deg : {90., 89.9999999, 89.999, 89.9, 85., 70., 45., 30., 10., 1., 0.}) {
+        const std::vector<double> degrees{90., 89.9999999, 89.999, 89.9, 85., 70., 45., 30., 10., 1., 0.};
+        for (double deg : degrees) {
             if (deg < 89.99999 || g.poles) {
                 lats.push_back(radians(deg));
             }
@@ -172,7 +173,8 @@ CASE("Legendre polynomials: Unsoeld's theorem, sum over m of (2 - delta(m, 0)) P
     // the addition theorem at coincident points: every m of every n at once, independently of any quadrature
     const int T = 1279;
     std::vector<double> lats;
-    for (double deg : {89.95, 89.5, 88., 85., 80., 70., 60., 45., 30., 15., 5., 0.}) {
+    const std::vector<double> degrees{89.95, 89.5, 88., 85., 80., 70., 60., 45., 30., 15., 5., 0.};
+    for (double deg : degrees) {
         lats.push_back(radians(deg));
     }
     for (const auto& g : generators) {
@@ -198,7 +200,9 @@ CASE("Legendre polynomials: orthonormal under Gaussian quadrature, every m, n, n
     // latitudes per hemisphere for degrees n + n' <= 2T; the southern hemisphere by parity (products of odd n - n'
     // vanish, of even n - n' twice the northern)
     const int T            = 255;
-    const auto [lats, w]   = gaussian_hemisphere((T + 1) / 2);
+    const auto hemisphere  = gaussian_hemisphere((T + 1) / 2);
+    const auto& lats       = hemisphere.first;
+    const auto& w          = hemisphere.second;
     for (const auto& g : generators) {
         const auto p = g.polynomials(T, lats);
         double worst = 0.;
@@ -353,8 +357,10 @@ std::vector<std::pair<int, int>> blockings(const std::string& simd) {
         return {{4, 0}};
     }
     std::vector<std::pair<int, int>> b;
-    for (int rows : {1, 2, 3, 4}) {
-        for (int nv : {0, 1, 2, 4}) {
+    const std::vector<int> rows_list{1, 2, 3, 4};
+    for (int rows : rows_list) {
+        const std::vector<int> nvs{0, 1, 2, 4};
+        for (int nv : nvs) {
             b.emplace_back(rows, nv);
         }
     }
@@ -368,13 +374,20 @@ CASE("LegendreOnTheFly: products as the products of its polynomials, any rows, l
     const auto lats = gaussian_hemisphere((T + 1) / 2).first;
     const int nl    = int(lats.size());
     for (const auto& simd : instruction_sets()) {
-        for (const auto& [rows, nv] : blockings(simd)) {
+        for (const auto& blocking : blockings(simd)) {
+            const int rows = blocking.first;
+            const int nv   = blocking.second;
             const LegendreOnTheFly otf(T, nl, lats.data(), {rows, nv, trans::mp::instruction_set(simd)});
             double worst64 = 0.;
             double worst32 = 0.;
-            for (int m : {0, 1, 17, 150, 254, 255}) {
-                for (const auto& [lat0, nb] : std::vector<std::pair<int, int>>{{0, nl}, {0, 1}, {3, 13}, {5, 37}}) {
-                    for (int nrows : {1, 2, 3, 5, 8, 11, 40}) {
+            const std::vector<int> ms{0, 1, 17, 150, 254, 255};
+            const std::vector<std::pair<int, int>> bands{{0, nl}, {0, 1}, {3, 13}, {5, 37}};  // (first, number)
+            for (int m : ms) {
+                for (const auto& band : bands) {
+                    const int lat0 = band.first;
+                    const int nb   = band.second;
+                    const std::vector<int> nrows_list{1, 2, 3, 5, 8, 11, 40};
+                    for (int nrows : nrows_list) {
                         // the sums' order (fp64: 3e-16), the working precision's rounding (fp32: 6e-8)
                         check_products<double>(otf, m, lat0, nb, nrows, 1.e-14, worst64);
                         check_products<float>(otf, m, lat0, nb, nrows, 1.e-6, worst32);
@@ -393,8 +406,12 @@ CASE("LegendreOnTheFly: tiles as columns (transposed), fp64 and fp32, every inst
     const int nl    = int(lats.size());
     for (const auto& simd : instruction_sets()) {
         const LegendreOnTheFly otf(T, nl, lats.data(), {4, 0, trans::mp::instruction_set(simd)});
-        for (int m : {0, 3, 150, 255}) {
-            for (const auto& [lat0, nb] : std::vector<std::pair<int, int>>{{0, nl}, {7, 21}}) {
+        const std::vector<int> ms{0, 3, 150, 255};
+        const std::vector<std::pair<int, int>> bands{{0, nl}, {7, 21}};  // (first, number)
+        for (int m : ms) {
+            for (const auto& band : bands) {
+                const int lat0 = band.first;
+                const int nb   = band.second;
                 const size_t nsym  = size_t(T - m + 2) / 2;
                 const size_t nasym = size_t(T - m + 1) / 2;
                 const size_t ld    = size_t(nb + 15) / 16 * 16;
@@ -468,8 +485,12 @@ CASE("Legendre products with tables: every instruction set as the scalar impleme
         double fp64    = 0.;
         double fp32    = 0.;
         double mixed   = 0.;
-        for (int m : {1, 2, 3, 5, 8, 9, 16, 19}) {
-            for (const auto& [k, n] : std::vector<std::pair<size_t, int>>{{1, 1}, {37, 23}, {128, 64}, {255, 130}}) {
+        const std::vector<int> ms{1, 2, 3, 5, 8, 9, 16, 19};
+        const std::vector<std::pair<size_t, int>> sizes{{1, 1}, {37, 23}, {128, 64}, {255, 130}};
+        for (int m : ms) {
+            for (const auto& size : sizes) {
+                const size_t k = size.first;
+                const int n    = size.second;
                 fp64  = std::max(fp64, table_products_difference<double, double>(isa, m, k, n));
                 fp32  = std::max(fp32, table_products_difference<float, float>(isa, m, k, n));
                 mixed = std::max(mixed, table_products_difference<float, double>(isa, m, k, n));

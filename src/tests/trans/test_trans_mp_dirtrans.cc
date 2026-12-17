@@ -32,6 +32,7 @@
 #include "atlas/util/Earth.h"
 
 #include "tests/AtlasTestEnvironment.h"
+#include "tests/trans/TransMPTestTools.h"
 
 namespace atlas {
 namespace test {
@@ -39,51 +40,6 @@ namespace test {
 //-----------------------------------------------------------------------------
 
 using trans::Trans;
-
-size_t nb_spectral(int T, int nb_fields) {
-    return size_t(T + 1) * size_t(T + 2) * size_t(nb_fields);
-}
-
-size_t spectral_index(int T, int m, int n, int imag, int jfld, int nb_fields) {
-    const size_t k = size_t((2 * T + 3 - m) * m / 2 + (n - m));
-    return size_t(jfld) + size_t(nb_fields) * (size_t(imag) + 2 * k);
-}
-
-// Random coefficients decaying like 1/(n+1); m = 0 real; m = T zero (ignored by the inverse transforms, as "local");
-// n = 0 zero if requested (vorticity/divergence)
-std::vector<double> random_spectra(int T, int nb_fields, unsigned seed = 1, bool zero_n0 = false) {
-    std::mt19937 gen(seed);
-    std::uniform_real_distribution<double> dist(-1., 1.);
-    std::vector<double> sp(nb_spectral(T, nb_fields), 0.);
-    for (int m = 0; m < T; ++m) {
-        for (int n = std::max(m, zero_n0 ? 1 : 0); n <= T; ++n) {
-            for (int imag = 0; imag < (m == 0 ? 1 : 2); ++imag) {
-                for (int f = 0; f < nb_fields; ++f) {
-                    sp[spectral_index(T, m, n, imag, f, nb_fields)] = dist(gen) / double(n + 1);
-                }
-            }
-        }
-    }
-    return sp;
-}
-
-double max_abs(const std::vector<double>& v) {
-    double r = 0.;
-    for (auto x : v) {
-        r = std::max(r, std::abs(x));
-    }
-    return r;
-}
-
-double max_relative_difference(const std::vector<double>& a, const std::vector<double>& ref) {
-    ATLAS_ASSERT(a.size() == ref.size());
-    double d = 0.;
-    for (size_t i = 0; i < a.size(); ++i) {
-        ATLAS_ASSERT(std::isfinite(a[i]));
-        d = std::max(d, std::abs(a[i] - ref[i]));
-    }
-    return d / std::max(max_abs(ref), std::numeric_limits<double>::min());
-}
 
 double dot(const std::vector<double>& a, const std::vector<double>& b) {
     ATLAS_ASSERT(a.size() == b.size());
@@ -100,18 +56,6 @@ util::Config mp(const std::string& precision = "fp64") {
     return config;
 }
 
-std::vector<double> invtrans(const Trans& trans, const std::vector<double>& sp, int nb_fields) {
-    std::vector<double> gp(size_t(trans.grid().size()) * size_t(nb_fields));
-    trans.invtrans(nb_fields, sp.data(), gp.data());
-    return gp;
-}
-
-std::vector<double> dirtrans(const Trans& trans, const std::vector<double>& gp, int nb_fields) {
-    std::vector<double> sp(nb_spectral(trans.truncation(), nb_fields));
-    trans.dirtrans(nb_fields, gp.data(), sp.data());
-    return sp;
-}
-
 constexpr double fp64_tolerance = 1.e-12;
 constexpr double fp32_tolerance = 1.e-5;
 
@@ -119,9 +63,12 @@ constexpr double fp32_tolerance = 1.e-5;
 
 CASE("mp dirtrans: spectral -> grid -> spectral, regular Gaussian grid (exact), fp64/fp32") {
     const int T = 31;
-    for (const std::string grid : {"F32", "F48"}) {
-        for (const std::string precision : {"fp64", "fp32"}) {
-            for (int nb_fields : {1, 3, 8}) {
+    const std::vector<std::string> grids{"F32", "F48"};
+    for (const std::string& grid : grids) {
+        const std::vector<std::string> precisions{"fp64", "fp32"};
+        for (const std::string& precision : precisions) {
+            const std::vector<int> nb_fields_list{1, 3, 8};
+            for (int nb_fields : nb_fields_list) {
                 Trans trans(Grid(grid), T, mp(precision));
                 auto sp  = random_spectra(T, nb_fields);
                 auto sp2 = dirtrans(trans, invtrans(trans, sp, nb_fields), nb_fields);
@@ -136,14 +83,19 @@ CASE("mp dirtrans: spectral -> grid -> spectral, regular Gaussian grid (exact), 
 
 CASE("mp dirtrans: spectral -> grid -> spectral, reduced Gaussian grid") {
     // exact up to the reduced rows' wavenumbers (as the inverse transform truncates there): T lower than the grid's
-    for (const auto& [grid, T, tolerance] : std::vector<std::tuple<std::string, int, double>>{
-             {"O32", 15, 1.e-9}, {"O32", 31, 1.e-3}, {"O64", 31, 1.e-9}}) {
-        Trans trans(Grid(grid), T, mp("fp64"));
-        auto sp          = random_spectra(T, 2);
+    struct Case {
+        std::string grid;
+        int T;
+        double tolerance;
+    };
+    const std::vector<Case> cases{{"O32", 15, 1.e-9}, {"O32", 31, 1.e-3}, {"O64", 31, 1.e-9}};
+    for (const auto& c : cases) {
+        Trans trans(Grid(c.grid), c.T, mp("fp64"));
+        auto sp          = random_spectra(c.T, 2);
         auto sp2         = dirtrans(trans, invtrans(trans, sp, 2), 2);
         const double err = max_relative_difference(sp2, sp);
-        Log::info() << grid << " T" << T << ": " << err << std::endl;
-        EXPECT(err < tolerance);
+        Log::info() << c.grid << " T" << c.T << ": " << err << std::endl;
+        EXPECT(err < c.tolerance);
     }
 }
 
@@ -156,7 +108,8 @@ CASE("mp dirtrans: FFTW and pocketfft alike") {
         ffts.emplace_back("pocketfft");
     }
     for (const auto& fft : ffts) {
-        for (const std::string grid : {"F32", "O32"}) {
+        const std::vector<std::string> grids{"F32", "O32"};
+        for (const std::string& grid : grids) {
             Trans trans(Grid(grid), 15, mp("fp64") | util::Config("fft", fft));
             auto sp          = random_spectra(15, 2);
             auto sp2         = dirtrans(trans, invtrans(trans, sp, 2), 2);
@@ -169,8 +122,10 @@ CASE("mp dirtrans: FFTW and pocketfft alike") {
 
 CASE("mp dirtrans: winds, vorticity/divergence -> u, v -> vorticity/divergence") {
     const int T = 31;
-    for (const std::string precision : {"fp64", "fp32"}) {
-        for (int nb_pairs : {1, 2}) {
+    const std::vector<std::string> precisions{"fp64", "fp32"};
+    for (const std::string& precision : precisions) {
+        const std::vector<int> nb_pairs_list{1, 2};
+        for (int nb_pairs : nb_pairs_list) {
             Trans trans(Grid("F32"), T, mp(precision));
             auto vor = random_spectra(T, nb_pairs, 1, true);
             auto div = random_spectra(T, nb_pairs, 2, true);
@@ -285,8 +240,10 @@ CASE("mp dirtrans fp32: products accumulated in fp64 or fp32, mean removed or no
     };
 
     std::map<std::string, double> errors;
-    for (const std::string accumulation : {"fp64", "working"}) {
-        for (bool remove_mean : {true, false}) {
+    const std::vector<std::string> accumulations{"fp64", "working"};
+    for (const std::string& accumulation : accumulations) {
+        const std::vector<bool> remove_means{true, false};
+        for (bool remove_mean : remove_means) {
             Trans trans(Grid("F64"), T,
                         mp("fp32") | util::Config("dirtrans_accumulation", accumulation) |
                             util::Config("dirtrans_remove_mean", remove_mean));
@@ -309,7 +266,8 @@ CASE("mp invtrans_adj: the adjoint of invtrans (dot products), global and croppe
                                            {"O32", Domain()},
                                            {"O32", RectangularDomain({-10., 40.}, {20., 60.})},
                                            {"F32", RectangularDomain({-10., 40.}, {-30., 10.})}}) {
-        for (const std::string precision : {"fp64", "fp32"}) {
+        const std::vector<std::string> precisions{"fp64", "fp32"};
+        for (const std::string& precision : precisions) {
             Grid global(c.grid);
             Trans trans(global, c.domain ? c.domain : global.domain(), T, mp(precision));
             const size_t N = size_t(trans.grid().size());
@@ -372,12 +330,16 @@ CASE("mp dirtrans, cropped grids: fill and least_squares") {
         int iterations;
     };
     double err_fill = 0.;
-    for (const auto& [method, lambda, iterations] :
-         std::vector<Setting>{{"fill", 1.e-6, 100}, {"least_squares", 1.e-6, 100}, {"least_squares", 1.e-6, 400}}) {
+    const std::vector<Setting> settings{
+        {"fill", 1.e-6, 100}, {"least_squares", 1.e-6, 100}, {"least_squares", 1.e-6, 400}};
+    for (const auto& setting : settings) {
+        const std::string& method = setting.method;
+        const double lambda       = setting.lambda;
+        const int iterations      = setting.iterations;
         Trans trans(global, area, T,
                     mp("fp64") | util::Config("regional_dirtrans", method) |
-                        util::Config("least_squares_lambda", lambda) |
-                        util::Config("least_squares_max_iterations", iterations));
+                        util::Config("least_squares_lambda", lambda) | util::Config("least_squares_tolerance", 0.) |
+                        util::Config("least_squares_max_iterations", iterations));  // (all the iterations)
         const size_t N = size_t(trans.grid().size());
         std::vector<double> gp(3 * N);  // u, v, scalar
         trans.invtrans(1, sp.data(), 1, vo.data(), di.data(), gp.data());
@@ -437,6 +399,19 @@ CASE("mp dirtrans, cropped grids: fill and least_squares") {
     EXPECT(err_mean < 2. * err_0);
 }
 
+CASE("mp dirtrans, a latitude band (whole rows): fill and least_squares") {
+    const int T = 31;
+    const RectangularDomain band({0., 360.}, {-30., 30.});
+    auto sp = random_spectra(T, 1);
+    const std::vector<std::string> methods{"fill", "least_squares"};
+    for (const std::string& method : methods) {
+        Trans trans(Grid("O48"), band, T, mp("fp64") | util::Config("regional_dirtrans", method));
+        auto gp  = invtrans(trans, sp, 1);
+        auto gp2 = invtrans(trans, dirtrans(trans, gp, 1), 1);
+        EXPECT(max_relative_difference(gp2, gp) < (method == "fill" ? 0.5 : 1.e-2));  // as on a cropped area
+    }
+}
+
 CASE("mp dirtrans, missing values (NaN): least_squares fits the other points") {
     const int T = 31;
     Grid global("O48");
@@ -450,7 +425,8 @@ CASE("mp dirtrans, missing values (NaN): least_squares fits the other points") {
         v *= 1.e-5;
     }
 
-    for (bool cropped : {false, true}) {
+    const std::vector<bool> crops{false, true};
+    for (bool cropped : crops) {
         auto config = mp("fp64") | util::Config("missing_values", "least_squares");
         if (cropped) {
             config.set("regional_dirtrans", "least_squares");
@@ -579,7 +555,8 @@ CASE("mp dirtrans: Field versions as the array versions") {
             cp(c, i) = pc(i, c) = uv[size_t(c * N + i)];
         }
     }
-    for (auto* wind : {&wind_cp, &wind_pc}) {
+    const std::vector<Field*> wind_fields{&wind_cp, &wind_pc};
+    for (Field* wind : wind_fields) {
         trans.dirtrans_wind2vordiv(*wind, spvor, spdiv);
         EXPECT(values(spvor) == vo_ref);
         EXPECT(values(spdiv) == di_ref);

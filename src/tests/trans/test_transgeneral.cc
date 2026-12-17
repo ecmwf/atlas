@@ -798,6 +798,9 @@ CASE("test_trans_domain") {
         legcache += "-"+atlas::Library::instance().linalgFFTBackend();
     }
     legcache += "-" + tested_backend();  // (as for each backend's test)
+    if (const char* legendre = std::getenv("ATLAS_TRANS_MP_LEGENDRE"); legendre != nullptr && *legendre != '\0') {
+        legcache += "-" + std::string(legendre);  // (as for each of the backend's variants, run side by side)
+    }
     int trc = 63;
     //Log::info() << "rgp1:" << std::endl;
     if (eckit::PathName(legcache+".bin").exists()) {

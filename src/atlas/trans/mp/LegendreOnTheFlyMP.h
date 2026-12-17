@@ -72,8 +72,11 @@ public:
     template <typename Value>
     void columns(int m, int lat0, int nb, Value sym[], Value asym[]) const;
 
+    /// the least distance between the n of a tile of nb latitudes (whole groups of latitudes are written)
+    static size_t tile_leading_dimension(int nb) { return size_t(nb + tile_group - 1) / tile_group * tile_group; }
+
     /// polynomials of m at latitudes lat0 .. lat0 + nb - 1, as a tile: per n (symmetric, antisymmetric) the latitudes
-    /// contiguous, ld apart (ld >= nb)
+    /// contiguous, ld apart (ld >= tile_leading_dimension(nb))
     template <typename Value>
     void tile(int m, int lat0, int nb, size_t ld, Value sym[], Value asym[]) const;
 
@@ -93,6 +96,8 @@ public:
                              Acc Casym[], double work[]) const;
 
 private:
+    static constexpr int tile_group = 16;  // latitudes generated together for tables and tiles (4 vectors of 4)
+
     struct Wavenumber;  // the coefficients of m from a latitude
     Wavenumber wavenumber(int m, int lat0) const;
 

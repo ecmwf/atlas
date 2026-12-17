@@ -76,7 +76,8 @@ inline std::vector<double> random_spectra(int T, int nb_fields, unsigned seed = 
 inline std::vector<std::string> instruction_sets() {
     using trans::mp::InstructionSet;
     std::vector<std::string> names;
-    for (auto isa : {InstructionSet::scalar, InstructionSet::baseline, InstructionSet::avx2}) {
+    const std::vector<InstructionSet> all{InstructionSet::scalar, InstructionSet::baseline, InstructionSet::avx2};
+    for (const auto isa : all) {
         if (isa <= trans::mp::detected_instruction_set()) {
             names.push_back(trans::mp::to_string(isa));
         }

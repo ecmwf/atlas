@@ -16,7 +16,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <random>
 #include <string>
 #include <vector>
 
@@ -26,6 +25,7 @@
 #include "atlas/trans/Trans.h"
 
 #include "tests/AtlasTestEnvironment.h"
+#include "tests/trans/TransMPTestTools.h"
 
 namespace atlas {
 namespace test {
@@ -33,43 +33,6 @@ namespace test {
 //-----------------------------------------------------------------------------
 
 using trans::Trans;
-
-size_t nb_spectral(int T, int nb_fields) {
-    return size_t(T + 1) * size_t(T + 2) * size_t(nb_fields);
-}
-
-size_t spectral_index(int T, int m, int n, int imag, int jfld, int nb_fields) {
-    const size_t k = size_t((2 * T + 3 - m) * m / 2 + (n - m));
-    return size_t(jfld) + size_t(nb_fields) * (size_t(imag) + 2 * k);
-}
-
-std::vector<double> random_spectra(int T, int nb_fields, unsigned seed = 1, bool zero_n0 = false) {
-    std::mt19937 gen(seed);
-    std::uniform_real_distribution<double> dist(-1., 1.);
-    std::vector<double> sp(nb_spectral(T, nb_fields), 0.);
-    for (int m = 0; m < T; ++m) {
-        for (int n = std::max(m, zero_n0 ? 1 : 0); n <= T; ++n) {
-            for (int imag = 0; imag < (m == 0 ? 1 : 2); ++imag) {
-                for (int f = 0; f < nb_fields; ++f) {
-                    sp[spectral_index(T, m, n, imag, f, nb_fields)] = dist(gen) / double(n + 1);
-                }
-            }
-        }
-    }
-    return sp;
-}
-
-double max_relative_difference(const std::vector<double>& a, const std::vector<double>& ref) {
-    ATLAS_ASSERT(a.size() == ref.size());
-    double d = 0.;
-    double r = 0.;
-    for (size_t i = 0; i < a.size(); ++i) {
-        ATLAS_ASSERT(std::isfinite(a[i]));
-        d = std::max(d, std::abs(a[i] - ref[i]));
-        r = std::max(r, std::abs(ref[i]));
-    }
-    return d / std::max(r, std::numeric_limits<double>::min());
-}
 
 util::Config mp(const std::string& legendre, const std::string& precision = "fp64",
                 const std::string& polar_cutoff = "auto", const std::string& tables = "recurrence") {
@@ -81,25 +44,6 @@ util::Config mp(const std::string& legendre, const std::string& precision = "fp6
     return config;
 }
 
-std::vector<double> invtrans(const Trans& trans, const std::vector<double>& sp, int nb_fields) {
-    std::vector<double> gp(size_t(trans.grid().size()) * size_t(nb_fields));
-    trans.invtrans(nb_fields, sp.data(), gp.data());
-    return gp;
-}
-
-std::vector<double> invtrans_wind(const Trans& trans, const std::vector<double>& vo, const std::vector<double>& d,
-                                  int nb_fields) {
-    std::vector<double> gp(size_t(trans.grid().size()) * size_t(2 * nb_fields));
-    trans.invtrans(nb_fields, vo.data(), d.data(), gp.data());
-    return gp;
-}
-
-std::vector<double> dirtrans(const Trans& trans, const std::vector<double>& gp, int nb_fields) {
-    std::vector<double> sp(nb_spectral(trans.truncation(), nb_fields));
-    trans.dirtrans(nb_fields, gp.data(), sp.data());
-    return sp;
-}
-
 //-----------------------------------------------------------------------------
 
 // the inverse transforms of single coefficients (m, n) by two configurations: max difference relative to the field
@@ -107,7 +51,8 @@ double single_coefficients_difference(const Trans& a, const Trans& b, const std:
     const int T  = a.truncation();
     double worst = 0.;
     for (int m : ms) {
-        for (int n : {m, m + 1, (m + T) / 2, T}) {
+        const std::vector<int> ns{m, m + 1, (m + T) / 2, T};
+        for (int n : ns) {
             std::vector<double> sp(nb_spectral(T, 1), 0.);
             sp[spectral_index(T, m, std::min(n, T), 0, 0, 1)] = 1.;
             worst = std::max(worst, max_relative_difference(invtrans(a, sp, 1), invtrans(b, sp, 1)));
@@ -118,8 +63,10 @@ double single_coefficients_difference(const Trans& a, const Trans& b, const std:
 
 CASE("tables computed by the recurrence and by Belousov's method: the same polynomials (polar cutoff on and off)") {
     const int T = 255;
-    for (const std::string grid : {"F128", "O128"}) {
-        for (const std::string cutoff : {"auto", "off"}) {
+    const std::vector<std::string> grids{"F128", "O128"};
+    for (const std::string& grid : grids) {
+        const std::vector<std::string> cutoffs{"auto", "off"};
+        for (const std::string& cutoff : cutoffs) {
             const Trans recurrence(Grid(grid), T, mp("table", "fp64", cutoff, "recurrence"));
             const Trans belousov(Grid(grid), T, mp("table", "fp64", cutoff, "belousov"));
             const double d = single_coefficients_difference(recurrence, belousov, {0, 1, 2, 7, 64, 127, 200, 254});
@@ -131,7 +78,8 @@ CASE("tables computed by the recurrence and by Belousov's method: the same polyn
 
 CASE("on the fly and tables computed by the same recurrence: the same polynomials") {
     const int T = 255;
-    for (const std::string precision : {"fp64", "fp32"}) {
+    const std::vector<std::string> precisions{"fp64", "fp32"};
+    for (const std::string& precision : precisions) {
         const Trans table(Grid("O128"), T, mp("table", precision, "auto", "recurrence"));
         const Trans otf(Grid("O128"), T, mp("on-the-fly", precision));
         const double d = single_coefficients_difference(otf, table, {0, 1, 7, 127, 254});
@@ -142,21 +90,25 @@ CASE("on the fly and tables computed by the same recurrence: the same polynomial
 
 CASE("on the fly as Belousov's tables: inverse transforms (scalars and winds, global and cropped, few and many fields)") {
     const int T = 159;
-    for (const std::string precision : {"fp64", "fp32"}) {
+    const std::vector<std::string> precisions{"fp64", "fp32"};
+    for (const std::string& precision : precisions) {
         const double tolerance = precision == "fp64" ? 2.e-12 : 1.e-5;  // the working precision's rounding
-        for (const std::string grid : {"F80", "O80", "N80"}) {
-            for (bool cropped : {false, true}) {
+        const std::vector<std::string> grids{"F80", "O80", "N80"};
+        for (const std::string& grid : grids) {
+            const std::vector<bool> crops{false, true};
+            for (bool cropped : crops) {
                 const Domain domain = cropped ? Domain(RectangularDomain({-25., 45.}, {30., 75.})) : Grid(grid).domain();
                 const Trans table(Grid(grid), domain, T, mp("table", precision, "auto", "belousov"));
                 const Trans otf(Grid(grid), domain, T, mp("on-the-fly", precision));
-                for (int nb_fields : {1, 4, 9}) {
+                const std::vector<int> nb_fields_list{1, 4, 9};
+                for (int nb_fields : nb_fields_list) {
                     auto sp = random_spectra(T, nb_fields);
                     EXPECT(max_relative_difference(invtrans(otf, sp, nb_fields), invtrans(table, sp, nb_fields)) <
                            tolerance);
                 }
                 auto vo = random_spectra(T, 2, 2, true);
                 auto d  = random_spectra(T, 2, 3, true);
-                EXPECT(max_relative_difference(invtrans_wind(otf, vo, d, 2), invtrans_wind(table, vo, d, 2)) <
+                EXPECT(max_relative_difference(invtrans_winds(otf, vo, d, 2), invtrans_winds(table, vo, d, 2)) <
                        tolerance);
             }
         }
@@ -165,16 +117,60 @@ CASE("on the fly as Belousov's tables: inverse transforms (scalars and winds, gl
 
 CASE("on the fly as Belousov's tables: direct transforms") {
     const int T = 159;
-    for (const std::string precision : {"fp64", "fp32"}) {
+    const std::vector<std::string> precisions{"fp64", "fp32"};
+    for (const std::string& precision : precisions) {
         const double tolerance = precision == "fp64" ? 1.e-12 : 1.e-5;  // the working precision's rounding
-        for (const std::string grid : {"F80", "O80"}) {
+        const std::vector<std::string> grids{"F80", "O80"};
+        for (const std::string& grid : grids) {
             const Trans table(Grid(grid), T, mp("table", precision, "auto", "belousov"));
             const Trans otf(Grid(grid), T, mp("on-the-fly", precision));
-            for (int nb_fields : {1, 4, 9}) {
+            const std::vector<int> nb_fields_list{1, 4, 9};
+            for (int nb_fields : nb_fields_list) {
                 auto gp = invtrans(table, random_spectra(T, nb_fields), nb_fields);
                 EXPECT(max_relative_difference(dirtrans(otf, gp, nb_fields), dirtrans(table, gp, nb_fields)) <
                        tolerance);
             }
+        }
+    }
+}
+
+CASE("matrix multiplications by the kernel and by BLAS alike, tables and on the fly, inverse and direct") {
+    if (not ATLAS_HAVE_BLAS) {
+        return;
+    }
+    const int T = 31;
+    const std::vector<std::string> legendres{"table", "on-the-fly"};
+    for (const std::string& legendre : legendres) {
+        const std::vector<std::string> precisions{"fp64", "fp32"};
+        for (const std::string& precision : precisions) {
+            const double tolerance = precision == "fp64" ? 1.e-12 : 1.e-4;
+            const auto config      = mp(legendre, precision) | util::Config("dirtrans_accumulation", "working");
+            const Trans kernel(Grid("O32"), T, config | util::Config("matrix_multiply", "builtin-kernel"));
+            const Trans blas(Grid("O32"), T, config | util::Config("matrix_multiply", "blas"));
+            const std::vector<int> nb_fields_list{1, 4};
+            for (int nb_fields : nb_fields_list) {
+                auto sp = random_spectra(T, nb_fields);
+                auto gp = invtrans(kernel, sp, nb_fields);
+                EXPECT(max_relative_difference(invtrans(blas, sp, nb_fields), gp) < tolerance);
+                EXPECT(max_relative_difference(dirtrans(blas, gp, nb_fields), dirtrans(kernel, gp, nb_fields)) <
+                       tolerance);
+            }
+        }
+    }
+}
+
+CASE("tables: least squares direct transforms of a cropped grid fit the area, as on the fly") {
+    const int T = 31;
+    const RectangularDomain area({-20., 70.}, {10., 70.});
+    auto sp = random_spectra(T, 1);
+    const std::vector<std::string> legendres{"table", "on-the-fly"};
+    for (const std::string& legendre : legendres) {
+        const std::vector<std::string> precisions{"fp64", "fp32"};
+        for (const std::string& precision : precisions) {
+            const Trans trans(Grid("O48"), area, T,
+                              mp(legendre, precision) | util::Config("regional_dirtrans", "least_squares"));
+            auto gp = invtrans(trans, sp, 1);
+            EXPECT(max_relative_difference(invtrans(trans, dirtrans(trans, gp, 1), 1), gp) < 1.e-2);
         }
     }
 }

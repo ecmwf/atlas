@@ -15,6 +15,8 @@
 #include <cmath>
 #include <limits>
 
+#include "eckit/utils/SafeCasts.h"
+
 namespace atlas {
 namespace trans::mp {
 
@@ -106,14 +108,15 @@ void compute_legendre_polynomials_lats(const double lats[], double legpol[], Leg
             vcos[j * B + b] = std::cos(j * zdlx1);
         }
 
-        zdl1sita[b] = 0.;
-        // if we are less than 1 meter from the pole,
-        if (std::abs(zdlsita[b]) <= std::sqrt(std::numeric_limits<double>::epsilon())) {
+        // less than 1 meter from the pole: the pole, where 1 / sin(theta) is not used; optimisers evaluate the division
+        // regardless, so it divides by 1 there (volatile: not simplified back to sin(theta)), else a division by zero
+        // under floating-point trapping
+        const bool pole         = std::abs(zdlsita[b]) <= std::sqrt(std::numeric_limits<double>::epsilon());
+        volatile double divisor = pole ? 1. : zdlsita[b];
+        zdl1sita[b]             = pole ? 0. : 1. / divisor;
+        if (pole) {
             zdlx[b]    = 1.;
             zdlsita[b] = 0.;
-        }
-        else {
-            zdl1sita[b] = 1. / zdlsita[b];
         }
     }
 
@@ -192,13 +195,14 @@ void compute_legendre_polynomials(
     const size_t leg_start_asym[])  // start indices for different zonal wave numbers, asymmetric part
 {
     constexpr int B = LegendrePolynomialsWorkspace::batch;
-    const auto trc  = static_cast<size_t>(truncation);
+    const size_t trc = eckit::into_unsigned(truncation);
+    const size_t nl  = eckit::into_unsigned(nlats);
     std::vector<double> legpol((trc + 2) * (trc + 1) / 2 * B);
     LegendrePolynomialsWorkspace w{truncation};
 
     // Loop over batches of latitudes (the last one padded with its last latitude)
-    for (size_t jlat0 = 0; jlat0 < size_t(nlats); jlat0 += B) {
-        const size_t nb = std::min(size_t(B), size_t(nlats) - jlat0);
+    for (size_t jlat0 = 0; jlat0 < nl; jlat0 += B) {
+        const size_t nb = std::min(size_t(B), nl - jlat0);
         double batch_lats[B];
         for (size_t b = 0; b < size_t(B); ++b) {
             batch_lats[b] = lats[jlat0 + std::min(b, nb - 1)];
@@ -208,7 +212,7 @@ void compute_legendre_polynomials(
         // split polynomials into symmetric and antisymmetric parts (even and odd n - m), per zonal wavenumber m a
         // column-major matrix of (n, latitude), with n in descending order.
         // The choice of descending order (as the IFS trans library) is because it should be more accurate (higher
-        // wavenumbers have smaller contributions); TransMP::invtrans_legendre splits the spectral data accordingly.
+        // wavenumbers have smaller contributions); the inverse Legendre transform splits the spectral data accordingly.
         for (size_t b = 0; b < nb; ++b) {
             const size_t jlat = jlat0 + b;
             for (size_t jm = 0; jm <= trc; jm++) {
