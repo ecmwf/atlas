@@ -2,10 +2,31 @@
 
 if( atlas_HAVE_ATLAS_TRANS )
 
-### FFTW itself, or the FFTW interface of a vendor library (MKL, ArmPL, NVPL), which FindFFTW prefers where it finds
-### one: the FFT backend "fftw-estimate" (see atlas/linalg/fft/Backend.h).
-### -DFFTW_ENABLE_MKL=OFF -DFFTW_ROOT=<path> gives FFTW itself next to MKL (as BLAS, and as the FFT backend "mkl",
-### see features/MKL_FFT.cmake): libfftw3 is then linked before MKL, whose libraries also define FFTW's functions
+### The FFT backend "fftw-estimate" (see atlas/linalg/fft/Backend.h): FFTW itself if it is found, else the FFTW
+### interface of a vendor library (MKL, ArmPL, NVPL). FindFFTW alone prefers the vendor libraries, which ignore how
+### plans are made and have no wisdom; MKL is an FFT backend of its own, "mkl" (see features/MKL_FFT.cmake).
+### A vendor library is requested by FFTW_ENABLE_MKL=ON (or _ARMPL, _NVPL).
+### Next to MKL, libfftw3 is linked first: MKL's libraries also define FFTW's functions
+
+set( _fftw_vendors MKL ARMPL NVPL )
+set( _fftw_vendor_requested FALSE )
+foreach( _vendor ${_fftw_vendors} )
+    if( DEFINED FFTW_ENABLE_${_vendor} OR DEFINED ENABLE_${_vendor} )
+        set( _fftw_vendor_requested TRUE )
+    endif()
+endforeach()
+
+if( NOT _fftw_vendor_requested AND NOT FFTW_LIBRARIES )
+    foreach( _vendor ${_fftw_vendors} )
+        set( FFTW_ENABLE_${_vendor} OFF )
+    endforeach()
+    find_package( FFTW COMPONENTS double QUIET )
+    if( NOT FFTW_FOUND )
+        foreach( _vendor ${_fftw_vendors} )
+            unset( FFTW_ENABLE_${_vendor} )
+        endforeach()
+    endif()
+endif()
 
 ecbuild_add_option( FEATURE FFTW
                     DESCRIPTION "Support for fftw"
