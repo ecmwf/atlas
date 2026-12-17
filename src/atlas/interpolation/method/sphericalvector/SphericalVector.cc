@@ -136,7 +136,11 @@ void SphericalVector::do_execute(const FieldSet& sourceFieldSet,
   ATLAS_ASSERT(sourceFieldSet.size() == targetFieldSet.size());
 
   const auto packedSourceFieldSet = util::pack_vector_fields(sourceFieldSet);
-  auto packedTargetFieldSet = util::pack_vector_fields(targetFieldSet);
+  // The vector kernel zero-initialises every target row, so target component
+  // values only need copying when the kernel is skipped (empty weights).
+  const auto copyTargetData = complexWeights_.nonZeros() == 0;
+  auto packedTargetFieldSet =
+      util::pack_vector_fields(targetFieldSet, FieldSet{}, copyTargetData);
 
   for (auto i = 0; i < packedSourceFieldSet.size(); ++i) {
     do_execute(packedSourceFieldSet[i], packedTargetFieldSet[i], metadata);

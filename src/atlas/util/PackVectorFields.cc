@@ -104,7 +104,7 @@ void copyFieldData(ComponentField& componentField, VectorField& vectorField, con
 
 }  // namespace
 
-FieldSet pack_vector_fields(const FieldSet& fields, FieldSet packedFields) {
+FieldSet pack_vector_fields(const FieldSet& fields, FieldSet packedFields, bool copyData) {
     // Get the number of variables for each vector field.
     auto vectorSizeMap = std::map<std::string, idx_t>{};
     for (const auto& field : fields) {
@@ -135,8 +135,13 @@ FieldSet pack_vector_fields(const FieldSet& fields, FieldSet packedFields) {
         auto& vectorField = getOrCreateField(packedFields, componentField.functionspace(), vectorFieldConfig);
 
         // Copy field data.
-        const auto copier = [&](auto&& componentElem, auto&& vectorElem) { vectorElem(vectorIndex) = componentElem; };
-        copyFieldData(componentField, vectorField, copier);
+        if (copyData) {
+            const auto copier = [&](auto&& componentElem, auto&& vectorElem) { vectorElem(vectorIndex) = componentElem; };
+            copyFieldData(componentField, vectorField, copier);
+        }
+        else {
+            checkFieldCompatibility(componentField, vectorField);
+        }
 
         // Copy metadata.
         const auto componentFieldMetadata = componentField.metadata();

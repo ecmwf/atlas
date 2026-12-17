@@ -240,6 +240,34 @@ CASE("check interleaved fields") {
     EXPECT_EQUAL((array::make_view<float, 1>(unpackedFields["vector_1_component_1"])(0)), 3.);
 }
 
+CASE("pack without copying data") {
+    const auto fields = createOrderedTestFields();
+
+    const auto packedFields = util::pack_vector_fields(fields, FieldSet{}, false);
+
+    EXPECT(packedFields.has("vector"));
+    EXPECT(packedFields.has("scalar"));
+    auto vectorField = packedFields["vector"];
+    EXPECT_EQUAL(vectorField.variables(), 2);
+    EXPECT_EQUAL(vectorField.levels(), 1);
+    EXPECT(vectorField.datatype() == DataType::kind<float>());
+
+    // Overwrite packed data, then check unpack restores names and metadata.
+    array::make_view<float, 3>(vectorField).assign(42.);
+    const auto unpackedFields = util::unpack_vector_fields(packedFields);
+    for (const auto* name : {"vector_component_0", "vector_component_1"}) {
+        EXPECT(unpackedFields.has(name));
+        const auto& field = unpackedFields[name];
+        EXPECT(field.metadata().get<std::string>("comment") == "This field is made with love.");
+        const auto view = array::make_view<float, 2>(field);
+        for (auto i = idx_t{0}; i < view.shape(0); ++i) {
+            EXPECT_EQUAL(view(i, 0), 42.);
+        }
+    }
+
+    EXPECT_THROWS(util::pack_vector_fields(createInconsistentLevelsFields(), FieldSet{}, false));
+}
+
 CASE("check that bad inputs throw") {
     // Try to apply pack to inconsistent field sets.
     EXPECT_THROWS(util::pack_vector_fields(createInconsistentRankFields()));
