@@ -25,6 +25,7 @@
 #include "atlas/trans/mp/TransMP.h"
 
 #include "tests/AtlasTestEnvironment.h"
+#include "tests/trans/TransMPTestTools.h"
 
 
 namespace atlas {
@@ -167,9 +168,11 @@ CASE("one pointer per field, and the adjoint of scalars with winds, as the other
         trans.invtrans_adj(1, gp.data(), vo_ref.data(), di_ref.data());
         trans.invtrans_adj(1, gp.data() + 2 * N, sp_ref.data());
 
-        EXPECT(vo == vo_ref);
-        EXPECT(di == di_ref);
-        EXPECT(sp == sp_ref);
+        // the same products in another blocking of the fields: equal to rounding (bit-identical unless the compiler
+        // reorders the sums, as icpx's default -fp-model=fast does)
+        EXPECT(max_relative_difference(vo, vo_ref) < 1.e-14);
+        EXPECT(max_relative_difference(di, di_ref) < 1.e-14);
+        EXPECT(max_relative_difference(sp, sp_ref) < 1.e-14);
     }
 }
 
