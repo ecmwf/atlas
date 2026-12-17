@@ -116,20 +116,10 @@ public:
 
     int warning() const { return config_.getInt("warning", 1); }
 
+    // "OFF", or the name of an FFT backend of the build (see linalg/fft/Backend.h)
     std::string fft() const {
-        static const std::set<std::string> supported = {"OFF","FFTW","pocketfft"};
-        std::string defaultLinalgFFTBackend = atlas::Library::instance().linalgFFTBackend();
-        if (defaultLinalgFFTBackend.empty()) {
-            defaultLinalgFFTBackend = "FFTW";
-        }
-        std::string value = config_.getString("fft", defaultLinalgFFTBackend);
-        if (supported.find(value) == supported.end()) {
-            ATLAS_THROW_EXCEPTION("FFT backend \"" << value << "\" is not one of the supported : OFF, FFTW, pocketfft");
-        }
-        if (not ATLAS_HAVE_FFTW && value == "FFTW") {
-            value = "pocketfft";
-        }
-        return value;
+        const std::string value = config_.getString("fft", "auto");
+        return value == "OFF" ? value : linalg::fft::resolve(value);
     }
 
     std::string matrix_multiply() const { return config_.getString("matrix_multiply", ""); }
@@ -376,15 +366,7 @@ TransLocal::TransLocal(const Cache& cache, const Grid& grid, const Domain& domai
     idx_t neqtr       = 0;
     useFFT_           = (fft_backend_ != "OFF");
     if (useFFT_) {
-        if (fft_backend_ == "FFTW") {
-            fft_.reset(new linalg::FFTW());
-        }
-        else if(fft_backend_ == "pocketfft") {
-            fft_.reset(new linalg::pocketfft());
-        }
-        else {
-            ATLAS_THROW_EXCEPTION("Unrecognised FFT configuration");
-        }
+        fft_ = linalg::fft::create(fft_backend_);
     }
 
     unstruct_precomp_ = (config.has("precompute") ? precompute_ : false);
