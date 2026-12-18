@@ -14,6 +14,7 @@
 // - what is not implemented
 // - accessors
 
+#include <algorithm>
 #include <random>
 #include <vector>
 

@@ -11,6 +11,7 @@
 
 // Internal to the "mp" backend (TransMP*.cc): helpers shared by the parts of the transform
 
+#include <cmath>
 #include <cstddef>
 #include <cstdlib>
 #include <memory>
@@ -199,5 +200,29 @@ inline std::vector<size_t> row_offsets(const StructuredGrid& g) {
     }
     return offset;
 }
+
+// The limit of U/cos(lat) at a pole, where U vanishes: only m = 1 contributes, P_n^1(sin(lat)) / cos(lat) -> L_n =
+// sqrt((2n + 1) n (n + 1)) / 2 at the north pole, (-1)^(n + 1) L_n at the south pole. With the Fourier convention of
+// the transform, the wind there is 2 (A_r cos(lon) - A_i sin(lon)), A = sum_n U_n^1 L_n (a sum of T terms): the values
+// differ with longitude, as the local east/north directions turn
+template <typename Value>
+struct PoleWind {
+    Value a_r = 0;
+    Value a_i = 0;
+
+    template <typename Field>
+    PoleWind(const Field& field, const bool south) {
+        const int T = field.truncation;
+        for (int n = 1; n <= T; n++) {
+            const double sign = south && n % 2 == 0 ? -1. : 1.;
+            const auto L      = static_cast<Value>(sign * std::sqrt((2. * n + 1.) * n * (n + 1.)) / 2.);
+            const size_t k    = 2 * spectral_index(T, 1, n);
+            a_r += static_cast<Value>(field[k]) * L;
+            a_i += static_cast<Value>(field[k + 1]) * L;
+        }
+    }
+
+    Value at(const double lon) const { return 2 * (a_r * Value(std::cos(lon)) - a_i * Value(std::sin(lon))); }
+};
 
 }  // namespace atlas::trans::mp::detail

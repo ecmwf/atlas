@@ -295,7 +295,7 @@ void TransMP::dirtrans_structured(const IOValue* const gp_fields[], const int nb
                                   const std::vector<SpectralOutput<IOValue>>& spectra,
                                   const Direction direction) const {
     const int nb_fields = int(spectra.size());
-    const StructuredGrid g(grid_);
+    const StructuredGrid& g = structured_;
     const int nlats   = g.ny();
     const bool direct = direction == Direction::direct;
 

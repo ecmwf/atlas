@@ -88,8 +88,8 @@ std::vector<char> bytes(const Cache& cache) {
 
 // a cache of wisdom only, in memory
 std::vector<char> wisdom_cache(const std::string& wisdom) {
-    std::vector<char> cache(trans::mp::cache_size(0, wisdom));
-    trans::mp::write_cache_end(cache.data(), 0, wisdom);
+    std::vector<char> cache(trans::mp::cache_size(trans::mp::CacheTables(), wisdom));
+    trans::mp::write_cache_end(cache.data(), trans::mp::CacheTables(), wisdom);
     return cache;
 }
 
@@ -138,17 +138,23 @@ CASE("cache of tables: the tables, then the trailer") {
     EXPECT(field(Trans(cache, grid, T, table)) == field(Trans(grid, T, table)));
 }
 
-CASE("cache without trailer (as written before there were trailers): all tables") {
+CASE("not a cache (tables without their trailer, as a file cut short): not used") {
     const Cache cache = create_cache(table | estimate);
     const CacheContents contents(cache.legendre());
     const LegendreCache tables_only(contents.tables, contents.tables_bytes);
 
-    const CacheContents old(tables_only.legendre());
-    EXPECT(old.tables == contents.tables);
-    EXPECT(old.tables_bytes == contents.tables_bytes);
-    EXPECT(old.wisdom == nullptr);
+    const CacheContents cut(tables_only.legendre());
+    EXPECT(cut.given);
+    EXPECT(cut.tables == nullptr);
+    EXPECT(cut.wisdom == nullptr);
 
-    EXPECT(field(Trans(tables_only, grid, T, mp)) == field(Trans(cache, grid, T, mp)));
+    EXPECT(field(Trans(tables_only, grid, T, table)) == field(Trans(cache, grid, T, table)));
+}
+
+CASE("cache of tables of another truncation: an error") {
+    const Cache cache = create_cache(table | estimate);
+    EXPECT_THROWS(Trans(cache, grid, T - 1, table));
+    EXPECT_THROWS(Trans(cache, Grid("O48"), T, table));
 }
 
 CASE("cache with tables: used by default; without tables: on the fly by default") {
@@ -178,14 +184,26 @@ CASE("a transform given a cache writes none") {
     EXPECT(not path.exists());
 }
 
-CASE("cache of another version: rejected") {
-    std::vector<char> cache = trailer_bytes;
-    CacheTrailer trailer;
-    std::memcpy(&trailer, cache.data(), sizeof(trailer));  // (this cache is only its trailer)
-    trailer.version += 1;
-    std::memcpy(cache.data(), &trailer, sizeof(trailer));
+CASE("cache of another version, or of a machine of another byte order: not used") {
+    const std::vector<char> tables = bytes(create_cache(table | estimate));
+    const std::vector<bool> versions{true, false};
+    for (const bool another_version : versions) {
+        std::vector<char> cache = tables;
+        char* at_end            = cache.data() + cache.size() - sizeof(CacheTrailer);
+        CacheTrailer trailer;
+        std::memcpy(&trailer, at_end, sizeof(trailer));
+        if (another_version) {
+            trailer.version += 1;
+        }
+        else {
+            trailer.byte_order = 0x04030201;
+        }
+        std::memcpy(at_end, &trailer, sizeof(trailer));
 
-    EXPECT_THROWS(Trans(LegendreCache(cache.data(), cache.size()), grid, T, mp));
+        const LegendreCache other(cache.data(), cache.size());
+        EXPECT(CacheContents(other.legendre()).tables == nullptr);
+        EXPECT(field(Trans(other, grid, T, table)) == field(Trans(grid, T, table)));
+    }
 }
 
 //-----------------------------------------------------------------------------
@@ -265,6 +283,36 @@ CASE("cache names tell apart the precision of FFTs with wisdom only") {
     if (linalg::fft::has_fp32("fftw-measure")) {
         EXPECT(uid(measure) != uid(measure | fp32));
     }
+}
+
+CASE("cache names tell apart grids of other rows, with FFT wisdom only (plans are of the rows' lengths)") {
+    auto name = [](const std::string& gridname, const util::Config& config) {
+        return LegendreCacheCreator(Grid(gridname), T, config).uid();
+    };
+    EXPECT(name("O32", table | estimate) == name("N32", table | estimate));
+    EXPECT(name("O32", table | estimate) == name("F32", table | estimate));
+    if (measured_plans()) {
+        EXPECT(name("O32", table | measure) != name("N32", table | measure));
+        EXPECT(name("O32", table | measure) != name("F32", table | measure));
+    }
+}
+
+CASE("cache names: by the kind of grid and its latitudes, or by the grid itself") {
+    // global regular grids (with and without pole rows), a regional one, and an unstructured one
+    const std::vector<Grid> grids{Grid("O32"),
+                                  Grid("L64x33"),
+                                  Grid("S64x32"),
+                                  Grid("L64x33", RectangularDomain({0., 90.}, {0., 45.})),
+                                  UnstructuredGrid(std::vector<PointXY>{{0., 0.}, {90., 45.}})};
+    std::vector<std::string> names;
+    for (const Grid& g : grids) {
+        const LegendreCacheCreator creator(g, T, table);
+        EXPECT(creator.uid() == LegendreCacheCreator(g, T, table).uid());
+        names.push_back(creator.uid());
+        Log::info() << names.back() << std::endl;
+    }
+    std::sort(names.begin(), names.end());
+    EXPECT(std::adjacent_find(names.begin(), names.end()) == names.end());
 }
 
 CASE("cache names do not tell apart FFTs without wisdom: their caches hold the same") {

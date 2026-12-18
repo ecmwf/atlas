@@ -24,12 +24,12 @@
 #include "atlas/trans/VorDivToUV.h"
 #include "atlas/trans/detail/TransFactory.h"
 #include "atlas/trans/local/VorDivToUVLocal.h"
-#include "atlas/trans/mp/LegendrePolynomialsMP.h"
 #include "atlas/trans/mp/TransMPCache.h"
 #include "atlas/trans/mp/TransMPDetail.h"
 #include "atlas/trans/mp/TransMPFourier.h"
 #include "atlas/trans/mp/TransMPGeometry.h"
 #include "atlas/trans/mp/TransMPLegendre.h"
+#include "atlas/trans/mp/TransMPUnstructured.h"
 #include "atlas/trans/mp/TransMPRegional.h"
 #include "atlas/trans/mp/TransMPVorDiv.h"
 #include "atlas/util/Constants.h"
@@ -69,8 +69,7 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
     truncation_(static_cast<int>(truncation)),
     cache_(cache),
     precision_(mp::legendre_precision(config)),
-    warning_(config.getInt("warning", 1)),
-    precompute_(config.getBool("precompute", false)) {
+    warning_(config.getInt("warning", 1)) {
     ATLAS_TRACE("TransMP constructor");
     ATLAS_ASSERT_MSG(truncation_ > 0, "TransMP: truncation " + std::to_string(truncation_) + " is not > 0");
 
@@ -85,27 +84,10 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
         ATLAS_THROW_EXCEPTION("TransMP: one MPI task only");
     }
 
-    if (not StructuredGrid(grid_) || grid_.projection()) {
-        // Unstructured grids: polynomials per point, precomputed (here) or computed in turn (see invtrans_unstructured)
-        if (precompute_) {
-            ATLAS_TRACE("Legendre precomputations (unstructured)");
-            const size_t size = legendre_size(eckit::into_unsigned(truncation_ + 1));
-            const size_t npts = eckit::into_unsigned(grid_.size());
-            if (warning()) {
-                Log::warning() << "TransMP: precomputing the Legendre polynomials of each point of an unstructured "
-                                  "grid: "
-                               << eckit::Bytes(sizeof(double) * size * npts) << " ("
-                               << eckit::Bytes(sizeof(double) * size) << " for each of " << npts << " points)"
-                               << std::endl;
-            }
-            unstructured_legendre_.resize(size * npts);
-            LegendrePolynomialsWorkspace workspace(truncation_ + 1);
-            size_t ip = 0;
-            for (const PointLonLat p : grid_.lonlat()) {
-                compute_legendre_polynomials_lat(p.lat() * util::Constants::degreesToRadians(),
-                                                 unstructured_legendre_.data() + size * ip++, workspace);
-            }
-        }
+    structured_ = StructuredGrid(grid_);
+    if (not structured_ || grid_.projection()) {
+        unstructured_ = std::make_unique<Unstructured>(grid_, truncation_, config.getBool("precompute", false),
+                                                       warning());
         if (not legendre_options.write.empty()) {
             throw_NotImplemented(
                 "Caching for unstructured grids or structured grids with projections not yet implemented", Here());

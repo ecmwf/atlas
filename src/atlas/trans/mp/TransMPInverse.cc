@@ -23,10 +23,10 @@
 #include "atlas/runtime/Exception.h"
 #include "atlas/runtime/Log.h"
 #include "atlas/runtime/Trace.h"
-#include "atlas/trans/mp/LegendrePolynomialsMP.h"
 #include "atlas/trans/mp/TransMPDetail.h"
 #include "atlas/trans/mp/TransMPFourier.h"
 #include "atlas/trans/mp/TransMPLegendre.h"
+#include "atlas/trans/mp/TransMPUnstructured.h"
 #include "atlas/trans/mp/TransMPVorDiv.h"
 #include "atlas/util/Constants.h"
 
@@ -242,7 +242,7 @@ void TransMP::invtrans_fields(const SpectralFields<SpectralField<IOValue>>& spec
 
     const int nb_wind_fields = 2 * int(nb_vordiv);
     if (not legendre_) {
-        invtrans_unstructured(fields, nb_wind_fields, gp_fields);
+        unstructured_->inverse(fields, nb_wind_fields, gp_fields);
     }
     else if (precision_ == Precision::fp32) {
         invtrans_structured<float>(fields, nb_wind_fields, gp_fields);
@@ -256,30 +256,6 @@ void TransMP::invtrans_fields(const SpectralFields<SpectralField<IOValue>>& spec
 
 namespace {
 
-// The limit of U/cos(lat) at a pole, where U vanishes: only m = 1 contributes, P_n^1(sin(lat)) / cos(lat) -> L_n =
-// sqrt((2n + 1) n (n + 1)) / 2 at the north pole, (-1)^(n + 1) L_n at the south pole. With the Fourier convention of
-// the transform, the wind there is 2 (A_r cos(lon) - A_i sin(lon)), A = sum_n U_n^1 L_n (a sum of T terms): the values
-// differ with longitude, as the local east/north directions turn
-template <typename Value>
-struct PoleWind {
-    Value a_r = 0;
-    Value a_i = 0;
-
-    template <typename Field>
-    PoleWind(const Field& field, const bool south) {
-        const int T = field.truncation;
-        for (int n = 1; n <= T; n++) {
-            const double sign = south && n % 2 == 0 ? -1. : 1.;
-            const auto L      = static_cast<Value>(sign * std::sqrt((2. * n + 1.) * n * (n + 1.)) / 2.);
-            const size_t k    = 2 * spectral_index(T, 1, n);
-            a_r += static_cast<Value>(field[k]) * L;
-            a_i += static_cast<Value>(field[k + 1]) * L;
-        }
-    }
-
-    Value at(const double lon) const { return 2 * (a_r * Value(std::cos(lon)) - a_i * Value(std::sin(lon))); }
-};
-
 }  // namespace
 
 template <typename Value, typename IOValue>
@@ -287,7 +263,7 @@ void TransMP::invtrans_structured(const std::vector<SpectralField<IOValue>>& spe
                                   IOValue* const gp_fields[]) const {
     const int nb_fields = int(spectra.size());
     ATLAS_TRACE("invtrans_uv structured");
-    const StructuredGrid g(grid_);
+    const StructuredGrid& g = structured_;
     const int nlats = g.ny();
 
     // Fourier coefficients, fully written by the Legendre transform
@@ -334,68 +310,6 @@ void TransMP::invtrans_structured(const std::vector<SpectralField<IOValue>>& spe
 }
 
 // --------------------------------------------------------------------------------------------------------------------
-
-// Unstructured grids (as "local"): per point, the Legendre polynomials at its latitude (precomputed, or computed in
-// turn), the Fourier coefficients of each field and their sum at its longitude, in fp64; winds are U, V / cos(lat),
-// at a pole as pole rows (PoleWind)
-template <typename IOValue>
-void TransMP::invtrans_unstructured(const std::vector<SpectralField<IOValue>>& spectra, const int nb_wind_fields,
-                                    IOValue* const gp_fields[]) const {
-    ATLAS_TRACE("invtrans_unstructured");
-    if (not precompute_ && warning()) {
-        Log::warning() << "TransMP: unstructured grids are transformed point by point, without FFT (slow)"
-                       << std::endl;
-    }
-
-    const int trc     = truncation_ + 1;  // of the polynomials
-    const size_t size = legendre_size(eckit::into_unsigned(trc));
-    LegendrePolynomialsWorkspace workspace(trc);
-    std::vector<double> legendre(precompute_ ? 0 : size);
-    std::vector<double> cos_m(eckit::into_unsigned(trc + 1));
-    std::vector<double> sin_m(cos_m.size());
-
-    size_t ip = 0;
-    for (const PointLonLat p : grid_.lonlat()) {
-        const double lon = p.lon() * util::Constants::degreesToRadians();
-        const double lat = p.lat() * util::Constants::degreesToRadians();
-        const double* P  = precompute_ ? unstructured_legendre_.data() + size * ip : legendre.data();
-        if (not precompute_) {
-            compute_legendre_polynomials_lat(lat, legendre.data(), workspace);
-        }
-        for (int m = 0; m <= trc; m++) {
-            cos_m[m] = std::cos(m * lon);
-            sin_m[m] = std::sin(m * lon);
-        }
-
-        for (size_t jfld = 0; jfld < spectra.size(); jfld++) {
-            const auto& field = spectra[jfld];
-            const int T       = field.truncation;
-            double value      = 0.;
-            for (int m = 0; m <= T; m++) {
-                const double* Pm = P + size_t((2 * trc + 3 - m) * m / 2) - size_t(m);  // indexed by n
-                const size_t k0  = size_t((2 * T + 3 - m) * m / 2) - size_t(m);     // of (m, n) in the field
-                double re        = 0.;
-                double im        = 0.;
-                for (int n = m; n <= T; n++) {
-                    re += static_cast<double>(field[2 * (k0 + size_t(n))]) * Pm[n];
-                    im += static_cast<double>(field[2 * (k0 + size_t(n)) + 1]) * Pm[n];
-                }
-                value += m == 0 ? re : 2. * (re * cos_m[m] - im * sin_m[m]);
-            }
-            if (int(jfld) >= nb_wind_fields) {
-                gp_fields[jfld][ip] = static_cast<IOValue>(value);
-            }
-            else if (std::abs(p.lat()) == 90.) {
-                gp_fields[jfld][ip] = static_cast<IOValue>(PoleWind<double>(field, p.lat() < 0.).at(lon));
-            }
-            else {
-                const double latw = std::clamp(p.lat(), -latPole, latPole) * util::Constants::degreesToRadians();
-                gp_fields[jfld][ip] = static_cast<IOValue>(value / std::cos(latw));
-            }
-        }
-        ++ip;
-    }
-}
 
 // (used by the direct transforms of cropped grids)
 template void TransMP::invtrans_fields<double>(const SpectralFields<SpectralField<double>>&, double* const[]) const;

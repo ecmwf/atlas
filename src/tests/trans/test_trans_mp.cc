@@ -209,6 +209,24 @@ CASE("mp fp32 matches fp64 within single-precision tolerance") {
 
 //-----------------------------------------------------------------------------
 
+CASE("mp fp32 at a higher truncation: single precision with one field (kernels) and with many (BLAS)") {
+    // (few fields are multiplied by kernels that compute in fp64, many by BLAS in fp32: errors differ, and grow with
+    // the truncation)
+    const int T = 639;
+    const Grid grid("O320");
+    const Trans fp64(grid, T, mp("fp64"));
+    const Trans fp32(grid, T, mp("fp32"));
+    const std::vector<int> nb_fields_list{1, 8};
+    for (const int nb_fields : nb_fields_list) {
+        const auto sp    = random_spectra(T, nb_fields);
+        const double err = max_relative_difference(invtrans(fp32, sp, nb_fields), invtrans(fp64, sp, nb_fields));
+        Log::info() << "O320 T" << T << " nb_fields=" << nb_fields << ": fp32 " << err << std::endl;
+        EXPECT(err < 1.e-6);
+    }
+}
+
+//-----------------------------------------------------------------------------
+
 CASE("mp separate fields (one pointer per field) match interleaved fields") {
     const int T         = 31;
     const int nb_fields = 3;
@@ -411,12 +429,11 @@ CASE("mp matches local, unstructured grid") {
 //-----------------------------------------------------------------------------
 
 CASE("mp Legendre cache: in the working precision, layout of local, padding zero") {
-    // a cache per zonal wavenumber block, as values and padding
-    auto split = [](const Cache& cache, auto value, int T, size_t nlats) {
+    // tables per zonal wavenumber block, as values and padding
+    auto split = [](const void* tables, size_t tables_bytes, auto value, int T, size_t nlats) {
         using Value = decltype(value);
         std::vector<double> values, padding;
-        const CacheContents contents(cache.legendre());
-        auto* data = static_cast<const Value*>(contents.tables);
+        auto* data = static_cast<const Value*>(tables);
         size_t pos = 0;
         const std::vector<bool> symmetries{true, false};
         for (bool symmetric : symmetries) {
@@ -427,7 +444,7 @@ CASE("mp Legendre cache: in the working precision, layout of local, padding zero
                 pos += (n + 7) / 8 * 8;
             }
         }
-        EXPECT(pos * sizeof(Value) == contents.tables_bytes);
+        EXPECT(pos * sizeof(Value) == tables_bytes);
         return std::make_pair(values, padding);
     };
     auto bytes = [](const Cache& cache) {
@@ -457,9 +474,13 @@ CASE("mp Legendre cache: in the working precision, layout of local, padding zero
         EXPECT(2 * CacheContents(mp32_cache.legendre()).tables_bytes == tables_bytes);
 
         // layout of local: values agree to rounding; padding zero (in local uninitialised); caches reproducible
-        const auto mp_split      = split(mp_cache, double(), T, nlats);
-        const auto mp32_split    = split(mp32_cache, float(), T, nlats);
-        const auto local_values  = split(local_cache, double(), T, nlats).first;
+        // (the cache of local is its tables, and nothing else)
+        const CacheContents mp_tables(mp_cache.legendre());
+        const CacheContents mp32_tables(mp32_cache.legendre());
+        const auto mp_split   = split(mp_tables.tables, mp_tables.tables_bytes, double(), T, nlats);
+        const auto mp32_split = split(mp32_tables.tables, mp32_tables.tables_bytes, float(), T, nlats);
+        const auto local_values =
+            split(local_cache.legendre().data(), local_cache.legendre().size(), double(), T, nlats).first;
         const auto& mp_values    = mp_split.first;
         const auto& mp_padding   = mp_split.second;
         const auto& mp32_values  = mp32_split.first;
@@ -687,9 +708,13 @@ CASE("mp rejects unsupported configurations") {
     if (not ATLAS_HAVE_BLAS) {
         EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("matrix_multiply", "blas")));
     }
-    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("simd", "sse2")));  // instruction sets: see SimdMP.h
+    {
+        const InstructionSetScope unknown("sse2");  // (instruction sets: see SimdMP.h)
+        EXPECT_THROWS(Trans(grid, 15, mp("fp64")));
+    }
     if (trans::mp::detected_instruction_set() < trans::mp::InstructionSet::avx2) {
-        EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("simd", "avx2")));  // not on this CPU
+        const InstructionSetScope not_on_this_cpu("avx2");
+        EXPECT_THROWS(Trans(grid, 15, mp("fp64")));
     }
 
     EXPECT_THROWS(Trans(grid, 0, mp("fp64")));  // truncation 0
@@ -699,7 +724,6 @@ CASE("mp rejects unsupported configurations") {
     EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("fft_precision", "fp16")));
     EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("fft", "OFF") | util::Config("fft_precision", "fp32")));
     EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("legendre", "matrix")));
-    EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("legendre_tables", "gauss")));
     EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("fill_width", 0.)));
     EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("least_squares_lambda", -1.)));
     EXPECT_THROWS(Trans(grid, 15, mp("fp64") | util::Config("least_squares_tolerance", -1.)));
@@ -737,16 +761,6 @@ CASE("mp Legendre cache creator: Gaussian grids without projection, size of the 
 
     // identifiers of what changes the tables
     EXPECT(fp64.uid() != fp32.uid());
-    const auto belousov =
-        LegendreCacheCreator(Grid("O32"), T, mp() | table | util::Config("legendre_tables", "belousov")).uid();
-    EXPECT(fp64.uid() != belousov);
-
-    // the method of the tables from the environment, unless configured
-    ::setenv("ATLAS_TRANS_MP_LEGENDRE_TABLES", "belousov", 1);
-    EXPECT(LegendreCacheCreator(Grid("O32"), T, mp() | table).uid() == belousov);
-    EXPECT(LegendreCacheCreator(Grid("O32"), T, mp() | table | util::Config("legendre_tables", "recurrence")).uid() ==
-           fp64.uid());
-    ::unsetenv("ATLAS_TRANS_MP_LEGENDRE_TABLES");
 
     EXPECT_NOT(LegendreCacheCreator(UnstructuredGrid(std::vector<PointXY>{{0., 0.}, {90., 45.}}), T, mp()).supported());
 }

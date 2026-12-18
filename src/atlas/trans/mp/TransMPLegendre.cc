@@ -14,6 +14,10 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <list>
+#include <mutex>
+#include <tuple>
+#include <utility>
 
 #include "eckit/filesystem/PathName.h"
 #include "eckit/log/Bytes.h"
@@ -22,19 +26,6 @@
 #include "atlas/runtime/Exception.h"
 #include "atlas/runtime/Log.h"
 #include "atlas/runtime/Trace.h"
-#include "atlas/trans/mp/LegendrePolynomialsMP.h"
-#include "atlas/trans/mp/LegendreProductsMP.h"
-
-#if ATLAS_HAVE_BLAS
-extern "C" {
-void dgemm_(const char* transa, const char* transb, const int* m, const int* n, const int* k, const double* alpha,
-            const double* A, const int* lda, const double* B, const int* ldb, const double* beta, double* C,
-            const int* ldc);
-void sgemm_(const char* transa, const char* transb, const int* m, const int* n, const int* k, const float* alpha,
-            const float* A, const int* lda, const float* B, const int* ldb, const float* beta, float* C,
-            const int* ldc);
-}
-#endif
 
 namespace atlas::trans::mp {
 
@@ -58,9 +49,49 @@ struct ReadCache {
     size_t pos{0};
 };
 
-// each zonal wavenumber's block of a table starts at a multiple of 8 values
-size_t add_padding(size_t n) {
-    return (n + 7) / 8 * 8;
+// What the last few transforms set up, kept by the process for those that follow: a client setting up a transform
+// for each field (as MIR) sets up the same again and again, which for a field's transform is a third of its time.
+// The few last are kept, so that the memory held is bounded
+template <typename Key, typename Value>
+class Recent {
+public:
+    // The value of a key, made if it is not kept (one at a time: others wait for it instead of making their own)
+    template <typename Make>
+    Value get(const Key& key, Make make) {
+        std::lock_guard lock(mutex_);
+
+        for (auto it = kept_.begin(); it != kept_.end(); ++it) {
+            if (it->first == key) {
+                kept_.splice(kept_.begin(), kept_, it);
+                return it->second;
+            }
+        }
+
+        kept_.emplace_front(key, make());
+        if (kept_.size() > capacity) {
+            kept_.pop_back();
+        }
+        return kept_.front().second;
+    }
+
+private:
+    static constexpr size_t capacity = 4;
+
+    std::list<std::pair<Key, Value>> kept_;
+    std::mutex mutex_;
+};
+
+// The recurrence of the polynomials on the fly: of a truncation, latitudes and blocking (never changed once made,
+// so shared by transforms and threads)
+std::shared_ptr<const LegendreOnTheFly> shared_recurrence(const int truncation, const std::vector<double>& latitudes,
+                                                          const LegendreOnTheFly::Options& options) {
+    using Key = std::tuple<int, std::vector<double>, int, int, InstructionSet>;
+    static auto* recent = new Recent<Key, std::shared_ptr<const LegendreOnTheFly>>;  // (never destroyed)
+
+    return recent->get(Key(truncation, latitudes, options.rows, options.nv, options.instruction_set), [&] {
+        ATLAS_TRACE("Legendre on-the-fly precomputations");
+        return std::make_shared<const LegendreOnTheFly>(truncation, int(latitudes.size()), latitudes.data(), options);
+    });
 }
 
 // a tuning number from the environment (ATLAS_TRANS_MP_OTF_<NAME>, see TransMP)
@@ -69,47 +100,6 @@ int tuning(const char* env, const int value) {
     return e != nullptr && *e != '\0' ? std::atoi(e) : value;
 }
 
-#if ATLAS_HAVE_BLAS
-// BLAS GEMM, C (m x n) = A op(B) + beta C with A not transposed, in fp64 or fp32 (leading dimensions at least 1, as
-// BLAS requires of empty matrices too)
-void gemm(const char transb, const int m, const int n, const int k, const double* A, const int lda,
-                 const double* B, const int ldb, const double beta, double* C, const int ldc) {
-    const char transa  = 'N';
-    const double alpha = 1;
-    dgemm_(&transa, &transb, &m, &n, &k, &alpha, A, &lda, B, &ldb, &beta, C, &ldc);
-}
-
-void gemm(const char transb, const int m, const int n, const int k, const float* A, const int lda,
-                 const float* B, const int ldb, const float beta, float* C, const int ldc) {
-    const char transa = 'N';
-    const float alpha = 1;
-    sgemm_(&transa, &transb, &m, &n, &k, &alpha, A, &lda, B, &ldb, &beta, C, &ldc);
-}
-
-// C (m x n) = A (m x k) B, B (k x n), column-major
-template <typename Value>
-void blas_gemm(const Value* A, const Value* B, Value* C, int m, size_t k, int n) {
-    gemm('N', m, n, int(k), A, m, B, std::max(int(k), 1), Value(0), C, m);
-}
-
-// C (m x k) = A (m x n) B^T, B (k x n), column-major
-template <typename Value>
-void blas_gemm_t(const Value* A, const Value* B, Value* C, int m, size_t k, int n) {
-    gemm('T', m, int(k), n, A, std::max(m, 1), B, std::max(int(k), 1), Value(0), C, std::max(m, 1));
-}
-
-// C (m x n) = A (m x k) B, B^T given (n x k, leading dimension ldb), column-major
-template <typename Value>
-void blas_gemm_bt(const Value* A, const Value* Bt, Value* C, int m, size_t k, int n, size_t ldb) {
-    gemm('T', m, n, int(k), A, m, Bt, int(std::max<size_t>(ldb, 1)), Value(0), C, m);
-}
-
-// C (m x k) = A (m x n) B^T (+ C if accumulate), B^T given (n x k, leading dimension ldb), column-major
-template <typename Value>
-void blas_gemm_nn(const Value* A, const Value* Bt, Value* C, int m, size_t k, int n, size_t ldb, bool accumulate) {
-    gemm('N', m, int(k), n, A, m, Bt, int(std::max<size_t>(ldb, 1)), Value(accumulate ? 1 : 0), C, m);
-}
-#endif
 
 }  // namespace
 
@@ -132,12 +122,6 @@ TransMP::Legendre::Options TransMP::Legendre::options(const eckit::Configuration
                               : mm == "builtin-kernel" ? MatrixMultiply::builtin_kernel
                                                        : MatrixMultiply::blas;
 
-    const auto tables = option(config, "legendre_tables", "ATLAS_TRANS_MP_LEGENDRE_TABLES", "recurrence");
-    if (tables != "recurrence" && tables != "belousov") {
-        ATLAS_THROW_EXCEPTION("TransMP: legendre_tables \"" << tables << "\" not supported: recurrence or belousov");
-    }
-    options.tables_recurrence = tables == "recurrence";
-
     options.write        = config.getString("write_legendre", "");
     options.export_cache = config.getBool("export_legendre", false);
 
@@ -148,11 +132,21 @@ TransMP::Legendre::Options TransMP::Legendre::options(const eckit::Configuration
     }
     options.on_the_fly = legendre == "on-the-fly";
 
+    // Tuning of the products on the fly, from the environment (defaults measured on AMD Rome at T1279):
+    // - fused with the generation of the polynomials, in registers: rows in blocks of _OTF_BLOCK (4) by 4 x _OTF_NV
+    //   latitudes (4 with AVX2, otherwise 4 for one row and 2 for more);
+    // - from _OTF_BLAS rows (16, where fused is as fast as BLAS; half as many if BLAS multiplies in fp32), tiles of
+    //   _OTF_TILE latitudes (32) multiplied by BLAS GEMM
+    // Where BLAS multiplies slower than it does there, _OTF_BLAS is to be raised: with MKL on AMD processors the
+    // fused products are still 1.3x faster than dgemm at 16 rows (sgemm is as fast as expected)
     options.otf_blas_rows       = tuning("ATLAS_TRANS_MP_OTF_BLAS", options.otf_blas_rows);
     options.otf_tile            = std::max(1, tuning("ATLAS_TRANS_MP_OTF_TILE", options.otf_tile));
     options.otf.rows            = tuning("ATLAS_TRANS_MP_OTF_BLOCK", options.otf.rows);
     options.otf.nv              = tuning("ATLAS_TRANS_MP_OTF_NV", options.otf.nv);
-    options.otf.instruction_set = mp::instruction_set(option(config, "simd", "ATLAS_TRANS_MP_SIMD", "auto"));
+
+    // (the CPU's best, unless the environment asks for another: tests of every instruction set)
+    const char* simd            = std::getenv("ATLAS_TRANS_MP_SIMD");
+    options.otf.instruction_set = mp::instruction_set(simd != nullptr && *simd != '\0' ? simd : "auto");
 
     // "auto" (default), "off", or the threshold (also as a string)
     auto invalid = [](const std::string& value) {
@@ -186,158 +180,141 @@ TransMP::Legendre::Options TransMP::Legendre::options(const eckit::Configuration
 
 // --------------------------------------------------------------------------------------------------------------------
 
-// Polynomials on the fly, or tables in the working precision; then the latitudes where they are negligible. The cache
-// asked for is written or exported here, with or without tables
+// The polynomials' source in the working precision, then the latitudes where they are negligible. The cache asked for
+// is written or exported here, with or without tables
 TransMP::Legendre::Legendre(const Geometry& geometry, const int truncation, const Precision precision,
                             const CacheContents& cache, const Options& options):
     geometry_(geometry),
     truncation_(truncation),
     precision_(precision),
-    matrix_multiply_(options.matrix_multiply),
-    instruction_set_(options.otf.instruction_set),
-    otf_blas_rows_(options.otf_blas_rows),
-    otf_tile_(options.otf_tile),
-    nlat0_(geometry.nlat0) {
-    const bool fp32 = precision_ == Precision::fp32;
-
-    if (options.on_the_fly) {
-        ATLAS_TRACE("Legendre on-the-fly precomputations");
-        otf_ = std::make_unique<LegendreOnTheFly>(truncation_ + 1, geometry_.nlatsLeg, geometry_.latitudes.data(),
-                                                  options.otf);
-        Log::debug() << "TransMP: Legendre on-the-fly, fused (blocks of " << options.otf.rows << " rows), BLAS from "
-                     << otf_blas_rows_ << " rows (tiles of " << otf_tile_ << " latitudes), coefficients "
-                     << eckit::Bytes(double(otf_->footprint())) << std::endl;
-
-        cut_negligible_latitudes_on_the_fly(options.polar_cutoff, fp32 ? std::numeric_limits<float>::epsilon() / 2.
-                                                                       : std::numeric_limits<double>::epsilon() / 2.);
-
-        // Without tables a cache is the wisdom, if any: with nothing to cache, none is made (no file, nothing
-        // exported: see LegendreCacheCreatorMP::cacheable). A transform given a cache makes none either: as with
-        // tables, which are cached where they are computed
-        const bool cached = not options.wisdom.empty() && not cache.given;
-        if (options.export_cache && cached) {
-            exported_ = LegendreCache(cache_size(0, options.wisdom));
-            write_cache_end(const_cast<void*>(exported_.legendre().data()), 0, options.wisdom);
-        }
-        if (not options.write.empty() && cached) {
-            CacheFile file(options.write);
-            file.end(options.wisdom);
-        }
-    }
-    else if (fp32) {
-        setup_tables(fp32_, cache, options);
-        cut_negligible_latitudes(fp32_, options.polar_cutoff);
+    nlat0_(geometry.nlat0),
+    on_the_fly_(options.on_the_fly) {
+    if (precision_ == Precision::fp32) {
+        setup(fp32_, cache, options);
     }
     else {
-        setup_tables(fp64_, cache, options);
-        cut_negligible_latitudes(fp64_, options.polar_cutoff);
+        setup(fp64_, cache, options);
+    }
+    cut_negligible_latitudes(options.polar_cutoff);
+}
+
+template <typename Value>
+void TransMP::Legendre::setup(Polynomials<Value>& polynomials, const CacheContents& cache, const Options& options) {
+    if (not options.on_the_fly) {
+        setup_tables(polynomials, cache, options);
+        return;
+    }
+
+
+    ATLAS_ASSERT(geometry_.latitudes.size() == eckit::into_unsigned(geometry_.nlatsLeg));
+    const auto recurrence = shared_recurrence(truncation_ + 1, geometry_.latitudes, options.otf);
+    Log::debug() << "TransMP: Legendre on-the-fly, fused (blocks of " << options.otf.rows << " rows), BLAS from "
+                 << options.otf_blas_rows << " rows (tiles of " << options.otf_tile << " latitudes), coefficients "
+                 << eckit::Bytes(double(recurrence->footprint())) << std::endl;
+    polynomials.source =
+        legendre_on_the_fly<Value>(recurrence, options.matrix_multiply, options.otf_blas_rows, options.otf_tile);
+    cache_wisdom_only(cache, options);
+}
+
+// Without tables a cache is the wisdom, if any: with nothing to cache, none is made (no file, nothing exported: see
+// LegendreCacheCreatorMP::cacheable). A transform given a cache makes none either: as with tables, which are cached
+// where they are computed
+void TransMP::Legendre::cache_wisdom_only(const CacheContents& cache, const Options& options) {
+    if (options.wisdom.empty() || cache.given) {
+        return;
+    }
+
+    if (options.export_cache) {
+        exported_ = LegendreCache(cache_size(CacheTables(), options.wisdom));
+        write_cache_end(const_cast<void*>(exported_.legendre().data()), CacheTables(), options.wisdom);
+    }
+
+    if (not options.write.empty()) {
+        CacheFile file(options.write);
+        file.end(CacheTables(), options.wisdom);
     }
 }
 
 // --------------------------------------------------------------------------------------------------------------------
 
-// Tables: those of a cache in the working precision or computed (same layout in both), into a cache to export or to
+// Tables: those of a cache in the working precision, or computed (same layout in both) into a cache to export or to
 // keep here, and written to a file if asked
 template <typename Value>
-void TransMP::Legendre::setup_tables(Tables<Value>& tables, const CacheContents& cache, const Options& options) {
-    const double* lats    = geometry_.latitudes.data();
-    const size_t nlatsLeg = eckit::into_unsigned(geometry_.nlatsLeg);
-    size_t size_sym       = 0;
-    size_t size_asym      = 0;
-    sym_begin_.assign(1, 0);
-    asym_begin_.assign(1, 0);
-    for (int jm = 0; jm <= truncation_ + 1; jm++) {
-        size_sym += add_padding(num_n(truncation_ + 1, jm, /*symmetric*/ true) * nlatsLeg);
-        size_asym += add_padding(num_n(truncation_ + 1, jm, /*antisymmetric*/ false) * nlatsLeg);
-        sym_begin_.push_back(size_sym);
-        asym_begin_.push_back(size_asym);
-    }
-    const size_t bytes = sizeof(Value) * (size_sym + size_asym);
+void TransMP::Legendre::setup_tables(Polynomials<Value>& polynomials, const CacheContents& cache,
+                                     const Options& options) {
+    const LegendreTablesLayout layout(truncation_ + 1, geometry_.nlatsLeg);
+    const CacheTables tables_of{sizeof(Value) * (layout.size_sym + layout.size_asym), layout.truncation, layout.nlats,
+                                int(sizeof(Value))};
+    const Value* sym   = nullptr;
+    const Value* asym  = nullptr;
 
     if (cache.tables != nullptr) {
-        ATLAS_ASSERT_MSG(cache.tables_bytes == bytes,
-                         "TransMP: Legendre cache does not match grid/truncation/precision");
+        const CacheTables& given = cache.tables_of;
+        if (given.bytes != tables_of.bytes || given.truncation != tables_of.truncation ||
+            given.nlats != tables_of.nlats || given.value_bytes != tables_of.value_bytes) {
+            ATLAS_THROW_EXCEPTION("TransMP: the tables of the Legendre cache given (truncation "
+                                  << given.truncation - 1 << ", " << given.nlats << " latitudes, fp"
+                                  << 8 * given.value_bytes << ") are not those of the transform (truncation "
+                                  << truncation_ << ", " << tables_of.nlats << " latitudes, fp"
+                                  << 8 * tables_of.value_bytes << ")");
+        }
         ReadCache legendre(cache.tables);
-        tables.sym  = legendre.read<Value>(size_sym);
-        tables.asym = legendre.read<Value>(size_asym);
-        return;
-    }
-
-    Value* sym  = nullptr;
-    Value* asym = nullptr;
-    if (options.export_cache) {
-        const size_t size = cache_size(bytes, options.wisdom);
-        Log::debug() << "TransMP: allocating LegendreCache: " << eckit::Bytes(size) << std::endl;
-        exported_ = LegendreCache(size);
-        write_cache_end(const_cast<void*>(exported_.legendre().data()), bytes, options.wisdom);
-
-        // (the cache allocated here, to fill)
-        ReadCache legendre(exported_.legendre().data());
-        sym  = const_cast<Value*>(legendre.read<Value>(size_sym));
-        asym = const_cast<Value*>(legendre.read<Value>(size_asym));
+        sym  = legendre.read<Value>(layout.size_sym);
+        asym = legendre.read<Value>(layout.size_asym);
     }
     else {
-        tables.sym_held  = allocate_aligned<Value>(size_sym, "Legendre coeffs symmetric");
-        tables.asym_held = allocate_aligned<Value>(size_asym, "Legendre coeffs asymmetric");
-        sym              = tables.sym_held.get();
-        asym             = tables.asym_held.get();
-    }
-    tables.sym  = sym;
-    tables.asym = asym;
+        Value* computed_sym  = nullptr;
+        Value* computed_asym = nullptr;
+        if (options.export_cache) {
+            // (the tables computed in the cache to export, which holds them)
+            const size_t size = cache_size(tables_of, options.wisdom);
+            Log::debug() << "TransMP: allocating LegendreCache: " << eckit::Bytes(size) << std::endl;
+            exported_ = LegendreCache(size);
+            write_cache_end(const_cast<void*>(exported_.legendre().data()), tables_of, options.wisdom);
 
-    ATLAS_TRACE_SCOPE("Legendre precomputations (structured)") {
-        if (options.tables_recurrence) {
-            // by the on-the-fly recurrence (see LegendreOnTheFly: more accurate, and faster)
-            const LegendreOnTheFly recurrence(truncation_ + 1, geometry_.nlatsLeg, lats, options.otf);
-            for (int jm = 0; jm <= truncation_ + 1; jm++) {
-                recurrence.columns(jm, 0, geometry_.nlatsLeg, sym + sym_begin_[jm], asym + asym_begin_[jm]);
-            }
+            ReadCache legendre(exported_.legendre().data());
+            computed_sym  = const_cast<Value*>(legendre.read<Value>(layout.size_sym));
+            computed_asym = const_cast<Value*>(legendre.read<Value>(layout.size_asym));
         }
         else {
-            compute_legendre_polynomials(truncation_ + 1, geometry_.nlatsLeg, lats, sym, asym, sym_begin_.data(),
-                                         asym_begin_.data());
+            polynomials.sym_held  = allocate_aligned<Value>(layout.size_sym, "Legendre coeffs symmetric");
+            polynomials.asym_held = allocate_aligned<Value>(layout.size_asym, "Legendre coeffs asymmetric");
+            computed_sym          = polynomials.sym_held.get();
+            computed_asym         = polynomials.asym_held.get();
         }
 
-        // padding (aligning each zonal wavenumber's block) zero, so that caches are reproducible
-        auto zero_padding = [&](Value* leg, const std::vector<size_t>& begin, bool symmetric) {
-            for (int jm = 0; jm <= truncation_ + 1; jm++) {
-                const size_t n = num_n(truncation_ + 1, jm, symmetric) * nlatsLeg;
-                std::fill(leg + begin[jm] + n, leg + begin[jm + 1], Value(0));
-            }
-        };
-        zero_padding(sym, sym_begin_, true);
-        zero_padding(asym, asym_begin_, false);
+        ATLAS_TRACE_SCOPE("Legendre precomputations (structured)") {
+            const LegendreOnTheFly recurrence(truncation_ + 1, geometry_.nlatsLeg, geometry_.latitudes.data(),
+                                              options.otf);
+            compute_legendre_tables(layout, recurrence, computed_sym, computed_asym);
+        }
+
+        if (not options.write.empty()) {
+            ATLAS_TRACE("Write LegendreCache to file");
+            Log::debug() << "Writing Legendre cache file ..." << std::endl;
+            Log::debug() << "    path: " << options.write << std::endl;
+            CacheFile file(options.write);
+            file.tables(computed_sym, layout.size_sym * sizeof(Value));
+            file.tables(computed_asym, layout.size_asym * sizeof(Value));
+            file.end(tables_of, options.wisdom);
+            Log::debug() << "    size: " << eckit::Bytes(file.size()) << std::endl;
+        }
+
+        sym  = computed_sym;
+        asym = computed_asym;
     }
-    if (not options.write.empty()) {
-        ATLAS_TRACE("Write LegendreCache to file");
-        Log::debug() << "Writing Legendre cache file ..." << std::endl;
-        Log::debug() << "    path: " << options.write << std::endl;
-        CacheFile file(options.write);
-        file.tables(sym, size_sym * sizeof(Value));
-        file.tables(asym, size_asym * sizeof(Value));
-        file.end(options.wisdom);
-        Log::debug() << "    size: " << eckit::Bytes(file.size()) << std::endl;
-    }
+
+    polynomials.source = legendre_tables(layout, sym, asym, options.matrix_multiply, options.otf.instruction_set);
 }
 
 // --------------------------------------------------------------------------------------------------------------------
 
 void TransMP::Legendre::polynomials(const int m, const idx_t lat, double sym[], double asym[]) const {
-    if (otf_) {
-        otf_->columns(m, lat, 1, sym, asym);
-        return;
-    }
-    const size_t nsym  = num_n(truncation_ + 1, m, true);
-    const size_t nasym = num_n(truncation_ + 1, m, false);
-    auto copy          = [&](const auto& tables) {
-        std::copy_n(tables.sym + sym_begin_[m] + eckit::into_unsigned(lat) * nsym, nsym, sym);
-        std::copy_n(tables.asym + asym_begin_[m] + eckit::into_unsigned(lat) * nasym, nasym, asym);
-    };
     if (precision_ == Precision::fp32) {
-        copy(fp32_);
+        fp32_.source->polynomials(m, int(lat), sym, asym);
     }
     else {
-        copy(fp64_);
+        fp64_.source->polynomials(m, int(lat), sym, asym);
     }
 }
 
@@ -353,71 +330,52 @@ void TransMP::Legendre::polynomials(const int m, const idx_t lat, double sym[], 
 // - u / K, with u the unit roundoff of the working precision and K the number of total wavenumbers of m: the skipped
 //   contributions then sum to at most u * max_n |c_mn|, for any data (the bound that matters in fp32)
 // A given cutoff (> 0) replaces this with an absolute threshold, 0 disables skipping. Only whole latitudes from the
-// pole side are skipped (up to the first non-negligible one).
-template <typename Value>
-void TransMP::Legendre::cut_negligible_latitudes(const Tables<Value>& tables, const double cutoff) {
+// pole side are skipped (up to the first non-negligible one): found by bisection if the latitudes are ordered from a
+// pole towards the equator (the polynomials of m grow away from the pole, up to the first non-negligible latitude),
+// otherwise in turn from the first (regional grids not nested in a global one, whose rows cross the equator or head
+// for the south pole)
+void TransMP::Legendre::cut_negligible_latitudes(const double cutoff) {
     if (cutoff == 0.) {
         return;
     }
-    ATLAS_TRACE("Legendre negligible latitudes");
-    const double u     = std::numeric_limits<Value>::epsilon() / 2.;
-    const double noise = 10. * (truncation_ + 1) * std::numeric_limits<double>::epsilon() / 2.;
-    size_t total       = 0;
-    size_t skipped     = 0;
-    for (int jm = 0; jm <= truncation_; jm++) {
-        const size_t nsym      = num_n(truncation_ + 1, jm, true);
-        const size_t nasym     = num_n(truncation_ + 1, jm, false);
-        const double threshold = cutoff > 0. ? cutoff : std::max(noise, u / double(nsym + nasym));
 
-        auto negligible = [&](idx_t jlat) {
-            auto below = [threshold](const Value* p, size_t n) {
-                return std::all_of(p, p + n, [threshold](Value x) { return std::abs(double(x)) < threshold; });
-            };
-            const size_t lat = eckit::into_unsigned(jlat);
-            return below(tables.sym + sym_begin_[jm] + lat * nsym, nsym) &&
-                   below(tables.asym + asym_begin_[jm] + lat * nasym, nasym);
-        };
+    // (the same for every transform of these polynomials and rows: found once)
+    using Key = std::tuple<bool, Precision, double, int, std::vector<double>, std::vector<idx_t>, idx_t>;
+    static auto* recent = new Recent<Key, std::vector<idx_t>>;  // (never destroyed)
 
-        const idx_t first = nlat0_[jm];
-        while (nlat0_[jm] < geometry_.nlatsLegReduced && negligible(nlat0_[jm])) {
-            nlat0_[jm]++;
-        }
-        total += eckit::into_unsigned(std::max<idx_t>(geometry_.nlatsLegReduced - first, 0)) * (nsym + nasym);
-        skipped += eckit::into_unsigned(nlat0_[jm] - first) * (nsym + nasym);
-    }
-    Log::debug() << "TransMP: Legendre polynomials below " << (cutoff > 0. ? std::to_string(cutoff) : "default")
-                 << " threshold skipped: " << (total ? 100. * double(skipped) / double(total) : 0.) << "%" << std::endl;
+    nlat0_ = recent->get(Key(on_the_fly_, precision_, cutoff, truncation_, geometry_.latitudes, nlat0_,
+                             geometry_.nlatsLegReduced),
+                         [&] { return first_latitudes(cutoff); });
 }
 
-// --------------------------------------------------------------------------------------------------------------------
+std::vector<idx_t> TransMP::Legendre::first_latitudes(const double cutoff) const {
+    ATLAS_TRACE("Legendre negligible latitudes");
+    std::vector<idx_t> nlat0 = nlat0_;
 
-// as cut_negligible_latitudes, on the fly: the first non-negligible latitude per m, by bisection if the latitudes
-// are ordered from a pole towards the equator (the polynomials of m grow away from the pole, up to the first
-// non-negligible latitude), otherwise in turn from the first (as the tables: regional grids not nested in a global
-// one, whose rows cross the equator or head for the south pole)
-void TransMP::Legendre::cut_negligible_latitudes_on_the_fly(const double cutoff, const double u) {
-    if (cutoff == 0.) {
-        return;
-    }
-    ATLAS_TRACE("Legendre negligible latitudes (on-the-fly)");
-    const double noise = 10. * (truncation_ + 1) * std::numeric_limits<double>::epsilon() / 2.;
+    const double u = precision_ == Precision::fp32 ? std::numeric_limits<float>::epsilon() / 2.
+                                                   : std::numeric_limits<double>::epsilon() / 2.;
+    const double noise   = 10. * (truncation_ + 1) * std::numeric_limits<double>::epsilon() / 2.;
     const bool from_pole = std::is_sorted(geometry_.latitudes.begin(), geometry_.latitudes.end(),
                                           [](double a, double b) { return std::abs(a) > std::abs(b); });
     std::vector<double> sym(num_n(truncation_ + 1, 0, true));
     std::vector<double> asym(num_n(truncation_ + 1, 0, false));
+    size_t total   = 0;
+    size_t skipped = 0;
     for (int jm = 0; jm <= truncation_; jm++) {
         const size_t nsym      = num_n(truncation_ + 1, jm, true);
         const size_t nasym     = num_n(truncation_ + 1, jm, false);
         const double threshold = cutoff > 0. ? cutoff : std::max(noise, u / double(nsym + nasym));
         auto negligible        = [&](idx_t jlat) {
-            otf_->columns(jm, int(jlat), 1, sym.data(), asym.data());
+            polynomials(jm, jlat, sym.data(), asym.data());
             auto below = [threshold](const double* p, size_t n) {
                 return std::all_of(p, p + n, [threshold](double x) { return std::abs(x) < threshold; });
             };
             return below(sym.data(), nsym) && below(asym.data(), nasym);
         };
-        idx_t lo = nlat0_[jm];
-        idx_t hi = geometry_.nlatsLegReduced;
+
+        const idx_t first = nlat0[jm];
+        idx_t lo          = first;
+        idx_t hi          = geometry_.nlatsLegReduced;
         if (from_pole) {
             while (lo < hi) {
                 const idx_t mid = lo + (hi - lo) / 2;
@@ -434,31 +392,15 @@ void TransMP::Legendre::cut_negligible_latitudes_on_the_fly(const double cutoff,
                 ++lo;
             }
         }
-        nlat0_[jm] = lo;
-    }
-}
+        nlat0[jm] = lo;
 
-// the Legendre products with tables by the built-in kernel, as matrix_multiply asks, or automatically for few rows
-// (memory-bound), BLAS GEMM for more (compute-bound); without BLAS the kernel (AVX2, 64 rows: 1.2x BLAS, the eckit
-// dense backends 1.0-2.8x)
-bool TransMP::Legendre::builtin_kernel(const int nb_fields) const {
-    return matrix_multiply_ == MatrixMultiply::builtin_kernel || not ATLAS_HAVE_BLAS ||
-           (matrix_multiply_ == MatrixMultiply::automatic &&
-            2 * nb_fields <= legendre_product_rows_max(instruction_set_));
-}
-
-// the Legendre products on the fly multiplied by BLAS (in tiles of latitudes), rather than fused (fp64 products), as
-// matrix_multiply asks, or automatically from otf_blas_rows_ rows if BLAS multiplies in fp64, half as many in fp32
-// (twice the rate; AMD Rome, T1279: BLAS 1.1x fused at 8 and 12 rows)
-bool TransMP::Legendre::on_the_fly_blas(const int nrows, const bool fp32) const {
-    switch (matrix_multiply_) {
-        case MatrixMultiply::blas:
-            return true;  // (available, as checked at construction)
-        case MatrixMultiply::builtin_kernel:
-            return false;
-        default:
-            return ATLAS_HAVE_BLAS && nrows >= (fp32 ? otf_blas_rows_ / 2 : otf_blas_rows_);
+        total += eckit::into_unsigned(std::max<idx_t>(geometry_.nlatsLegReduced - first, 0)) * (nsym + nasym);
+        skipped += eckit::into_unsigned(lo - first) * (nsym + nasym);
     }
+    Log::debug() << "TransMP: Legendre polynomials below " << (cutoff > 0. ? std::to_string(cutoff) : "default")
+                 << " threshold skipped: " << (total ? 100. * double(skipped) / double(total) : 0.) << "%" << std::endl;
+
+    return nlat0;
 }
 
 // --------------------------------------------------------------------------------------------------------------------
@@ -476,11 +418,9 @@ void TransMP::Legendre::inverse(const int nlats, const std::vector<SpectralField
                                 Value scl_fourier[]) const {
     const int nb_fields = int(spectra.size());
 
-    const bool kernel      = builtin_kernel(nb_fields);
-    const std::string gemm = kernel ? "builtin-kernel" : "blas";
-    Log::debug() << "TransMP: inverse Legendre products with \"" << gemm << "\" using " << nlats_m(0)
-                 << " latitudes out of " << geometry_.nlatsGlobal / 2 << std::endl;
-    ATLAS_TRACE("Inverse Legendre Transform (matrix_multiply=" + gemm + ")");
+    const size_t nrows_max = 2 * spectra.size();
+    const auto products    = source<Value>().products(int(nrows_max));
+    ATLAS_TRACE(std::string("Inverse Legendre Transform (matrix_multiply=") + products->matrix_multiply() + ")");
 
     // per m: hemisphere latitudes (closest to the equator) where m is not negligible (reduced grid truncation),
     // numbers of symmetric/antisymmetric total wavenumbers (nasym >= 1 as m <= truncation_), and of rows (real and
@@ -529,69 +469,21 @@ void TransMP::Legendre::inverse(const int nlats, const std::vector<SpectralField
         hemisphere(geometry_.nlatsSH, Value(-1), [nlats](int jlat) { return nlats - jlat - 1; });
     };
 
-    // Legendre polynomials (total wavenumbers by latitudes) of m, from its first non-negligible latitude
-    auto polynomials_sym  = [this](int jm) { return sym_begin_[jm] + nlat0_[jm] * num_n(truncation_ + 1, jm, true); };
-    auto polynomials_asym = [this](int jm) { return asym_begin_[jm] + nlat0_[jm] * num_n(truncation_ + 1, jm, false); };
-
     // workspace for all m: m = 0 has the most total wavenumbers and latitudes, and two rows per field at most
     int nlats_max = 0;
     for (int jm = 0; jm <= truncation_; jm++) {
         nlats_max = std::max<int>(nlats_max, nlats_m(jm));
     }
-    const size_t nrows_max = 2 * spectra.size();
     PooledBuffer<Value> spectra_sym(nrows_max * nsym_m(0));
     PooledBuffer<Value> spectra_asym(nrows_max * nasym_m(0));
     PooledBuffer<Value> fourier_sym(nrows_max * size_t(nlats_max));
     PooledBuffer<Value> fourier_asym(nrows_max * size_t(nlats_max));
-    PooledBuffer<Value> spectra_transposed(kernel ? nrows_max * nsym_m(0) : 0);
-
-    auto legendre_gemm = [&](const Value* A, const Value* B, Value* C, int m, size_t k, int n) {
-        if (kernel) {
-            legendre_product(instruction_set_, A, B, C, m, k, n, spectra_transposed.data());
-            return;
-        }
-#if ATLAS_HAVE_BLAS
-        blas_gemm(A, B, C, m, k, n);
-#endif
-    };
-
-    // on the fly: the polynomials generated as multiplied, fused (few rows), or in tiles of latitudes multiplied by
-    // BLAS (many rows)
-    const bool otf_blas = otf_ && on_the_fly_blas(int(nrows_max), std::is_same_v<Value, float>);
-    const int tile      = otf_tile_;
-    const size_t ldt    = LegendreOnTheFly::tile_leading_dimension(tile);
-    PooledBuffer<Value> tile_sym(otf_blas ? ldt * nsym_m(0) : 0);
-    PooledBuffer<Value> tile_asym(otf_blas ? ldt * nasym_m(0) : 0);
-    PooledBuffer<double> otf_work(otf_ && not otf_blas ? otf_->workspace_size(int(nrows_max)) : 0);
 
     for (int jm = 0; jm <= truncation_; jm++) {
         if (const int n = nlats_m(jm); n > 0) {
             split(jm, spectra_sym.data(), spectra_asym.data());
-            const int nrows = nrows_m(jm);
-            if (not otf_) {
-                // Fourier coefficients (rows) at latitudes (columns), from the spectra (rows) at total wavenumbers
-                // (columns) times the Legendre polynomials (total wavenumbers by latitudes)
-                legendre_gemm(spectra_sym.data(), tables<Value>().sym + polynomials_sym(jm), fourier_sym.data(),
-                              nrows, nsym_m(jm), n);
-                legendre_gemm(spectra_asym.data(), tables<Value>().asym + polynomials_asym(jm), fourier_asym.data(),
-                              nrows, nasym_m(jm), n);
-            }
-            else if (not otf_blas) {
-                otf_->multiply(jm, nlat0_[jm], n, nrows, spectra_sym.data(), spectra_asym.data(), fourier_sym.data(),
-                               fourier_asym.data(), otf_work.data());
-            }
-#if ATLAS_HAVE_BLAS
-            else {
-                for (int c0 = 0; c0 < n; c0 += tile) {
-                    const int nb = std::min(tile, n - c0);
-                    otf_->tile(jm, nlat0_[jm] + c0, nb, ldt, tile_sym.data(), tile_asym.data());
-                    blas_gemm_bt(spectra_sym.data(), tile_sym.data(), fourier_sym.data() + size_t(nrows) * size_t(c0),
-                                 nrows, nsym_m(jm), nb, ldt);
-                    blas_gemm_bt(spectra_asym.data(), tile_asym.data(),
-                                 fourier_asym.data() + size_t(nrows) * size_t(c0), nrows, nasym_m(jm), nb, ldt);
-                }
-            }
-#endif
+            products->inverse(jm, nlat0_[jm], n, nrows_m(jm), spectra_sym.data(), spectra_asym.data(),
+                              fourier_sym.data(), fourier_asym.data());
         }
         merge(jm, fourier_sym.data(), fourier_asym.data());
     }
@@ -609,15 +501,14 @@ void TransMP::Legendre::direct(const int nlats, const Value scl_fourier[],
     const bool direct     = direction == Direction::direct;
     const double* weights = direct ? geometry_.gaussian_weights().data() : nullptr;
 
-    const bool kernel      = builtin_kernel(nb_fields);
-    const std::string gemm = kernel ? "builtin-kernel" : "blas";
-    ATLAS_TRACE(std::string(direct ? "Direct" : "Adjoint") + " Legendre Transform (matrix_multiply=" + gemm + ")");
+    const size_t nrows_max = 2 * spectra.size();
+    const auto products    = source<Value>().products(int(nrows_max));
+    ATLAS_TRACE(std::string(direct ? "Direct" : "Adjoint") + " Legendre Transform (matrix_multiply=" +
+                products->matrix_multiply() + ")");
 
     auto nsym_m           = [this](int jm) { return num_n(truncation_ + 1, jm, true); };
     auto nasym_m          = [this](int jm) { return num_n(truncation_ + 1, jm, false); };
     auto nrows_m          = [nb_fields](int jm) { return nb_fields * (jm > 0 ? 2 : 1); };
-    auto polynomials_sym  = [this](int jm) { return sym_begin_[jm] + nlat0_[jm] * num_n(truncation_ + 1, jm, true); };
-    auto polynomials_asym = [this](int jm) { return asym_begin_[jm] + nlat0_[jm] * num_n(truncation_ + 1, jm, false); };
 
     // coefficients not written below (beyond the transformed wavenumbers) are zero
     for (const auto& field : spectra) {
@@ -680,58 +571,16 @@ void TransMP::Legendre::direct(const int nlats, const Value scl_fourier[],
     for (int jm = 0; jm <= truncation_; jm++) {
         nlats_max = std::max<int>(nlats_max, nlats_m(jm));
     }
-    const size_t nrows_max = 2 * spectra.size();
     PooledBuffer<Value> fourier_sym(nrows_max * size_t(nlats_max));
     PooledBuffer<Value> fourier_asym(nrows_max * size_t(nlats_max));
     PooledBuffer<Value> spectra_sym(nrows_max * nsym_m(0));
     PooledBuffer<Value> spectra_asym(nrows_max * nasym_m(0));
-    PooledBuffer<Value> spectra_transposed(kernel ? nrows_max * nsym_m(0) : 0);
-
-    // on the fly: the polynomials generated as multiplied, fused (few rows), or in tiles of latitudes
-    // multiplied by BLAS, accumulated over tiles (many rows)
-    const bool otf_blas = otf_ && on_the_fly_blas(int(nrows_max), std::is_same_v<Value, float>);
-    const int tile      = otf_tile_;
-    const size_t ldt    = LegendreOnTheFly::tile_leading_dimension(tile);
-    PooledBuffer<Value> tile_sym(otf_blas ? ldt * nsym_m(0) : 0);
-    PooledBuffer<Value> tile_asym(otf_blas ? ldt * nasym_m(0) : 0);
-    PooledBuffer<double> otf_work(otf_ && not otf_blas ? otf_->workspace_size(int(nrows_max)) : 0);
-
-    auto legendre_gemm_t = [&](const Value* A, const Value* B, Value* C, int m, size_t k, int n) {
-        if (kernel) {
-            legendre_product_transposed(instruction_set_, A, B, C, m, k, n, spectra_transposed.data());
-            return;
-        }
-#if ATLAS_HAVE_BLAS
-        blas_gemm_t(A, B, C, m, k, n);
-#endif
-    };
 
     for (int jm = 0; jm <= truncation_; jm++) {
         if (const int n = nlats_m(jm); n > 0) {
             combine(jm, fourier_sym.data(), fourier_asym.data());
-            const int nrows = nrows_m(jm);
-            if (not otf_) {
-                legendre_gemm_t(fourier_sym.data(), tables<Value>().sym + polynomials_sym(jm), spectra_sym.data(),
-                                nrows, nsym_m(jm), n);
-                legendre_gemm_t(fourier_asym.data(), tables<Value>().asym + polynomials_asym(jm),
-                                spectra_asym.data(), nrows, nasym_m(jm), n);
-            }
-            else if (not otf_blas) {
-                otf_->multiply_transposed(jm, nlat0_[jm], n, nrows, fourier_sym.data(), fourier_asym.data(),
-                                          spectra_sym.data(), spectra_asym.data(), otf_work.data());
-            }
-#if ATLAS_HAVE_BLAS
-            else {
-                for (int c0 = 0; c0 < n; c0 += tile) {
-                    const int nb = std::min(tile, n - c0);
-                    otf_->tile(jm, nlat0_[jm] + c0, nb, ldt, tile_sym.data(), tile_asym.data());
-                    blas_gemm_nn(fourier_sym.data() + size_t(nrows) * size_t(c0), tile_sym.data(), spectra_sym.data(),
-                                 nrows, nsym_m(jm), nb, ldt, c0 > 0);
-                    blas_gemm_nn(fourier_asym.data() + size_t(nrows) * size_t(c0), tile_asym.data(),
-                                 spectra_asym.data(), nrows, nasym_m(jm), nb, ldt, c0 > 0);
-                }
-            }
-#endif
+            products->direct(jm, nlat0_[jm], n, nrows_m(jm), fourier_sym.data(), fourier_asym.data(),
+                             spectra_sym.data(), spectra_asym.data());
             scatter(jm, spectra_sym.data(), spectra_asym.data());
         }
     }

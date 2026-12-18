@@ -25,8 +25,12 @@
 namespace atlas::trans::mp {
 
 /// The Fourier transforms of a structured grid's rows, between the Fourier coefficients of each latitude and grid
-/// points, in fp64 or fp32 ("fft_precision"): FFTs of the rows of the global grid (regular grids: all rows of a field at once), of which the
-/// grid's rows are a window; without FFT (regular grids only, inverse only), by the matrix of the Fourier transform
+/// points.
+///
+/// There are two, of different numerics: FFTs (in fp64 or fp32, "fft_precision") of the rows of the global grid, of
+/// which the grid's rows are a window (regular grids: all rows of a field at once); and, for regular grids without
+/// FFT (regional grids not nested in a global grid, whose rows FFTs cannot sample; or "fft": "OFF"), the product
+/// with the matrix of the Fourier transform at the grid's longitudes, in fp64 and inverse only.
 class TransMP::Fourier {
 public:
     /// The FFT of a configuration ("fft", see TransMP): "OFF", or the name of a backend of the build (see
@@ -55,49 +59,28 @@ public:
 
     bool fft() const { return bool(fft_); }
 
-    /// Fourier coefficients (laid out by fourier_index) to grid points
-    template <typename Value, typename GpValue>
-    void inverse(int nb_fields, const Value scl_fourier[], GpValue* const gp_fields[]) const;
+    /// Fourier coefficients (laid out by fourier_index, in the working precision of the Legendre transforms) to
+    /// grid points
+    void inverse(int nb_fields, const double scl_fourier[], double* const gp_fields[]) const;
+    void inverse(int nb_fields, const float scl_fourier[], double* const gp_fields[]) const;
 
     /// Grid points (the first nb_wind_fields fields divided by cos(latitude), each field less its mean) to Fourier
     /// coefficients (direct), or the adjoint of the inverse
-    template <typename Acc, typename GpValue>
-    void direct(int nb_fields, int nb_wind_fields, const GpValue* const gp_fields[], const std::vector<double>& means,
-                Acc scl_fourier[], Direction) const;
+    void direct(int nb_fields, int nb_wind_fields, const double* const gp_fields[], const std::vector<double>& means,
+                double scl_fourier[], Direction) const;
+    void direct(int nb_fields, int nb_wind_fields, const double* const gp_fields[], const std::vector<double>& means,
+                float scl_fourier[], Direction) const;
+
+    ~Fourier();
 
 private:
+    class Transforms;  // of a grid, by one of:
     template <typename Real>
-    void plan(const StructuredGrid& gs_global, const Geometry&, bool forward);
+    class FFTs;    // (Real: the precision of the FFTs)
+    class Matrix;  // (without FFT)
 
-    // (Real: the FFTs' precision)
-    template <typename Real, typename Value, typename GpValue>
-    void inverse_fft(int nb_fields, const Value scl_fourier[], GpValue* const gp_fields[]) const;
-
-    template <typename Value, typename GpValue>
-    void inverse_dft(int nb_fields, const Value scl_fourier[], GpValue* const gp_fields[]) const;
-
-    template <typename Real, typename Acc, typename GpValue>
-    void direct_fft(int nb_fields, int nb_wind_fields, const GpValue* const gp_fields[],
-                    const std::vector<double>& means, Acc scl_fourier[], Direction) const;
-
-    template <typename Real, typename Value, typename GpValue>
-    void inverse_regular(int nb_fields, const Value scl_fourier[], GpValue* const gp_fields[]) const;
-
-    template <typename Real, typename Value, typename GpValue>
-    void inverse_reduced(int nb_fields, const Value scl_fourier[], GpValue* const gp_fields[]) const;
-
-    const StructuredGrid grid_;
-    const bool regular_;  // the global grid
-    const int truncation_;
-    std::unique_ptr<linalg::FFT> fft_;
-    const bool fp32_;  // FFTs in single precision
-    detail::AlignedArray<double> dft_;  // without FFT: the matrix of the Fourier transform
-
-    // The grid's rows in those of the global grid (regular grids: as the first row)
-    int nlonsMaxGlobal_;
-    std::vector<idx_t> nlonsGlobal_;  // (reduced grids)
-    std::vector<idx_t> jlonMin_;      // the global row's point of each row's first
-    std::vector<double> lon0_;        // the global rows' first longitudes (radian) if any is not 0 (FFTs sample from 0)
+    const std::unique_ptr<linalg::FFT> fft_;
+    std::unique_ptr<Transforms> transforms_;
 };
 
 }  // namespace atlas::trans::mp

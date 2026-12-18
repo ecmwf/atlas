@@ -10,9 +10,8 @@
 
 // The Legendre polynomials of the "mp" spectral transforms in their configurations, which give the same transforms:
 // on the fly ("legendre": "on-the-fly", the default without a Legendre cache), or tables ("legendre": "table", the
-// default with one) computed by the recurrence of LegendreOnTheFly ("legendre_tables": "recurrence", the default) or by
-// Belousov's method ("belousov", as "local"). (The polynomials themselves, and the transforms against their
-// formulation in every configuration: test_trans_mp_legendre.cc, test_trans_mp_formulation.cc)
+// default with one), both by the recurrence of LegendreOnTheFly. (The polynomials themselves, and the transforms
+// against their formulation in every configuration: test_trans_mp_legendre.cc, test_trans_mp_formulation.cc)
 
 #include <algorithm>
 #include <cmath>
@@ -35,10 +34,9 @@ namespace test {
 using trans::Trans;
 
 util::Config mp(const std::string& legendre, const std::string& precision = "fp64",
-                const std::string& polar_cutoff = "auto", const std::string& tables = "recurrence") {
+                const std::string& polar_cutoff = "auto") {
     util::Config config = option::type("mp");
     config.set("legendre", legendre);
-    config.set("legendre_tables", tables);
     config.set("legendre_precision", precision);
     config.set("polar_cutoff", polar_cutoff);
     return config;
@@ -61,26 +59,11 @@ double single_coefficients_difference(const Trans& a, const Trans& b, const std:
     return worst;
 }
 
-CASE("tables computed by the recurrence and by Belousov's method: the same polynomials (polar cutoff on and off)") {
-    const int T = 255;
-    const std::vector<std::string> grids{"F128", "O128"};
-    for (const std::string& grid : grids) {
-        const std::vector<std::string> cutoffs{"auto", "off"};
-        for (const std::string& cutoff : cutoffs) {
-            const Trans recurrence(Grid(grid), T, mp("table", "fp64", cutoff, "recurrence"));
-            const Trans belousov(Grid(grid), T, mp("table", "fp64", cutoff, "belousov"));
-            const double d = single_coefficients_difference(recurrence, belousov, {0, 1, 2, 7, 64, 127, 200, 254});
-            Log::info() << grid << " T" << T << " polar_cutoff " << cutoff << ": " << d << std::endl;
-            EXPECT(d < 5.e-12);  // the recurrence's rounding, ~n u near the poles (T255 4e-13, icpx 3e-12; Belousov ~u)
-        }
-    }
-}
-
-CASE("on the fly and tables computed by the same recurrence: the same polynomials") {
+CASE("on the fly as tables: the same polynomials") {
     const int T = 255;
     const std::vector<std::string> precisions{"fp64", "fp32"};
     for (const std::string& precision : precisions) {
-        const Trans table(Grid("O128"), T, mp("table", precision, "auto", "recurrence"));
+        const Trans table(Grid("O128"), T, mp("table", precision));
         const Trans otf(Grid("O128"), T, mp("on-the-fly", precision));
         const double d = single_coefficients_difference(otf, table, {0, 1, 7, 127, 254});
         Log::info() << "O128 T" << T << " " << precision << ": " << d << std::endl;
@@ -88,7 +71,7 @@ CASE("on the fly and tables computed by the same recurrence: the same polynomial
     }
 }
 
-CASE("on the fly as Belousov's tables: inverse transforms (scalars and winds, global and cropped, few and many fields)") {
+CASE("on the fly as tables: inverse transforms (scalars and winds, global and cropped, few and many fields)") {
     const int T = 159;
     const std::vector<std::string> precisions{"fp64", "fp32"};
     for (const std::string& precision : precisions) {
@@ -98,7 +81,7 @@ CASE("on the fly as Belousov's tables: inverse transforms (scalars and winds, gl
             const std::vector<bool> crops{false, true};
             for (bool cropped : crops) {
                 const Domain domain = cropped ? Domain(RectangularDomain({-25., 45.}, {30., 75.})) : Grid(grid).domain();
-                const Trans table(Grid(grid), domain, T, mp("table", precision, "auto", "belousov"));
+                const Trans table(Grid(grid), domain, T, mp("table", precision));
                 const Trans otf(Grid(grid), domain, T, mp("on-the-fly", precision));
                 const std::vector<int> nb_fields_list{1, 4, 9};
                 for (int nb_fields : nb_fields_list) {
@@ -115,14 +98,14 @@ CASE("on the fly as Belousov's tables: inverse transforms (scalars and winds, gl
     }
 }
 
-CASE("on the fly as Belousov's tables: direct transforms") {
+CASE("on the fly as tables: direct transforms") {
     const int T = 159;
     const std::vector<std::string> precisions{"fp64", "fp32"};
     for (const std::string& precision : precisions) {
         const double tolerance = precision == "fp64" ? 1.e-12 : 1.e-5;  // the working precision's rounding
         const std::vector<std::string> grids{"F80", "O80"};
         for (const std::string& grid : grids) {
-            const Trans table(Grid(grid), T, mp("table", precision, "auto", "belousov"));
+            const Trans table(Grid(grid), T, mp("table", precision));
             const Trans otf(Grid(grid), T, mp("on-the-fly", precision));
             const std::vector<int> nb_fields_list{1, 4, 9};
             for (int nb_fields : nb_fields_list) {
@@ -175,12 +158,12 @@ CASE("tables: least squares direct transforms of a cropped grid fit the area, as
     }
 }
 
-CASE("all alike at high truncation (T1279, polar cutoff off: P(m, m) below the fp64 range near the poles)") {
+CASE("on the fly as tables at high truncation (T1279, polar cutoff off: P(m, m) below the fp64 range near the poles)") {
     const int T = 1279;
     const Trans otf(Grid("F640"), T, mp("on-the-fly", "fp64", "off"));
-    const Trans belousov(Grid("F640"), T, mp("table", "fp64", "off", "belousov"));
+    const Trans table(Grid("F640"), T, mp("table", "fp64", "off"));
     auto sp        = random_spectra(T, 1);
-    const double d = max_relative_difference(invtrans(otf, sp, 1), invtrans(belousov, sp, 1));
+    const double d = max_relative_difference(invtrans(otf, sp, 1), invtrans(table, sp, 1));
     Log::info() << "F640 T" << T << ": " << d << std::endl;
     EXPECT(d < 1.e-11);  // the recurrence's rounding (6e-14)
 }

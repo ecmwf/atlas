@@ -632,6 +632,8 @@ trans/mp/TransMPLegendre.h
 trans/mp/TransMPLegendre.cc
 trans/mp/TransMPRegional.h
 trans/mp/TransMPRegional.cc
+trans/mp/TransMPUnstructured.h
+trans/mp/TransMPUnstructured.cc
 trans/mp/TransMPVorDiv.h
 trans/mp/TransMPVorDiv.cc
 trans/mp/LegendrePolynomialsMP.h
@@ -640,6 +642,8 @@ trans/mp/LegendreOnTheFlyMP.h
 trans/mp/LegendreOnTheFlyMP.cc
 trans/mp/LegendreProductsMP.h
 trans/mp/LegendreProductsMP.cc
+trans/mp/LegendreSourceMP.h
+trans/mp/LegendreSourceMP.cc
 trans/mp/SimdMP.h
 trans/mp/LegendreCacheCreatorMP.h
 trans/mp/LegendreCacheCreatorMP.cc

@@ -243,7 +243,7 @@ TransMP::Regional::Diagonals TransMP::Regional::diagonals() const {
     d.diagonal.assign(nsp, 0.);
     d.diagonal_wind.assign(nsp, 0.);
     {
-        const StructuredGrid g(trans_.grid_);
+        const StructuredGrid& g = trans_.structured_;
         const int nlats = int(g.ny());
         // the polynomials of m at a latitude, symmetric and antisymmetric in descending n (as the tables)
         std::vector<double> sym(num_n(T + 1, 0, true));

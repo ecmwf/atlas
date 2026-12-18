@@ -71,10 +71,6 @@ std::string hash(const eckit::Configuration& config, const std::string& fft_with
     if (auto precision = config.getString("legendre_precision", "fp64"); precision != "fp64") {
         h << "precision" << precision;
     }
-    if (auto tables = detail::option(config, "legendre_tables", "ATLAS_TRANS_MP_LEGENDRE_TABLES", "recurrence");
-        tables != "recurrence") {
-        h << "legendre_tables" << tables;
-    }
     if (not with_tables(config)) {
         // (caches named before they could be without tables hold them)
         h << "legendre" << "on-the-fly";
@@ -139,8 +135,16 @@ std::string LegendreCacheCreatorMP::uid() const {
         }
         std::string fft_with_wisdom;
         if (TransMP::Fourier::has_wisdom(config_)) {
-            // (wisdom is of a precision)
-            fft_with_wisdom = TransMP::Fourier::backend_name(config_) + (TransMP::Fourier::fp32(config_) ? "-fp32" : "");
+            // (wisdom is of a precision, and of the lengths of the rows, which the names above do not tell apart:
+            // octahedral, classic and regular Gaussian grids of one N, regular grids of other longitudes)
+            eckit::MD5 rows;
+            if (structured) {
+                for (const idx_t nx : structured.nx()) {
+                    rows.add(static_cast<long>(nx));
+                }
+            }
+            fft_with_wisdom = TransMP::Fourier::backend_name(config_) +
+                              (TransMP::Fourier::fp32(config_) ? "-fp32-" : "-") + truncate(rows.digest());
         }
         stream << "-OPT" << hash(config_, fft_with_wisdom);
         unique_identifier_ = stream.str();
@@ -174,7 +178,7 @@ bool LegendreCacheCreatorMP::cacheable() const {
 // get the smallest valid cache, the trailer alone, which transforms read as none
 void LegendreCacheCreatorMP::create(const std::string& path) const {
     if (supported() && not cacheable()) {
-        CacheFile(path).end("");
+        CacheFile(path).end(CacheTables(), "");
         return;
     }
     Trans tmp(grid_, truncation_, config_ | option::type("mp") | option::write_legendre(path));
@@ -182,9 +186,9 @@ void LegendreCacheCreatorMP::create(const std::string& path) const {
 
 Cache LegendreCacheCreatorMP::create() const {
     if (supported() && not cacheable()) {
-        LegendreCache cache(cache_size(0, ""));
-        write_cache_end(const_cast<void*>(cache.legendre().data()), 0, "");  // (memory owned by the cache)
-        return std::move(cache);
+        const Cache cache = LegendreCache(cache_size(CacheTables(), ""));
+        write_cache_end(const_cast<void*>(cache.legendre().data()), CacheTables(), "");  // (memory owned by the cache)
+        return cache;
     }
     util::Config export_legendre("export_legendre", true);
     Trans tmp(grid_, truncation_, config_ | option::type("mp") | export_legendre);

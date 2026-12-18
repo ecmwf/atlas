@@ -33,8 +33,7 @@ namespace trans::mp {
 // Ported to C++ by:
 // Andreas Mueller *ECMWF*
 //
-// Polynomials are always computed in double precision; only their storage (compute_legendre_polynomials) can be
-// single precision.
+// Polynomials are computed in double precision.
 
 // Latitude-independent part of the computation (series and recurrence coefficients), and scratch space: set up once
 // per truncation, then reused for every latitude
@@ -60,16 +59,6 @@ struct LegendrePolynomialsWorkspace {
 void compute_legendre_polynomials_lat(const double lat,                // latitude in radians (in)
                                       double legpol[],                 // legendre polynomials (out)
                                       LegendrePolynomialsWorkspace&);  // for the truncation (in/scratch)
-
-template <typename Value>
-void compute_legendre_polynomials(
-    const int trc,                   // truncation (in)
-    const int nlats,                 // number of latitudes
-    const double lats[],             // latitudes in radians (in)
-    Value legendre_sym[],            // values of associated Legendre functions, symmetric part
-    Value legendre_asym[],           // values of associated Legendre functions, asymmetric part
-    const size_t leg_start_sym[],    // start indices for different zonal wave numbers, symmetric part
-    const size_t leg_start_asym[]);  // start indices for different zonal wave numbers, asymmetric part
 
 }  // namespace trans::mp
 }  // namespace atlas

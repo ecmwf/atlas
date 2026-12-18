@@ -21,6 +21,7 @@
 #include "atlas/library/config.h"
 #include "atlas/trans/Cache.h"
 #include "atlas/trans/mp/LegendreOnTheFlyMP.h"
+#include "atlas/trans/mp/LegendreSourceMP.h"
 #include "atlas/trans/mp/SimdMP.h"
 #include "atlas/trans/mp/TransMP.h"
 #include "atlas/trans/mp/TransMPCache.h"
@@ -29,21 +30,20 @@
 
 namespace atlas::trans::mp {
 
-/// The Legendre polynomials of a structured grid's latitudes, in the working precision: tables (computed, or read
-/// from a Legendre cache) or generated on the fly (see LegendreOnTheFly); and the Legendre transforms, between
-/// spectral coefficients and the Fourier coefficients of each latitude
+/// The Legendre transforms of a structured grid, between spectral coefficients and the Fourier coefficients of each
+/// latitude, in the working precision.
+///
+/// Per zonal wavenumber m the transform is a product with the Legendre polynomials of one hemisphere's latitudes,
+/// which a LegendreSource provides (tables, computed or of a Legendre cache; or on the fly). Here are what the two
+/// have in common: the split of spectra in their parts symmetric and antisymmetric about the equator, so that both
+/// hemispheres follow from one product each; the latitudes skipped where the polynomials of m are negligible; and
+/// the Legendre cache, read, written or exported.
 class TransMP::Legendre {
 public:
-    enum class MatrixMultiply
-    {
-        automatic,       // built-in kernel for few rows, BLAS GEMM otherwise
-        builtin_kernel,  // built-in kernel
-        blas             // BLAS GEMM
-    };
+    using MatrixMultiply = mp::MatrixMultiply;
 
     struct Options {
         bool on_the_fly;
-        bool tables_recurrence;  // tables computed by the recurrence of LegendreOnTheFly (or Belousov's)
         MatrixMultiply matrix_multiply;
         double polar_cutoff;         // < 0: automatic, 0: off (see cut_negligible_latitudes)
         std::string write;           // the cache (the tables if any, and wisdom), to this file
@@ -75,42 +75,42 @@ public:
     /// in descending n
     void polynomials(int m, idx_t lat, double sym[], double asym[]) const;
 
-    bool on_the_fly() const { return bool(otf_); }
+    bool on_the_fly() const { return on_the_fly_; }
 
     /// The cache, if asked to export it
     const Cache& exported() const { return exported_; }
 
 private:
-    // Tables (the symmetric and antisymmetric polynomials): in a Legendre cache, or held here
+    // The source of the polynomials in the working precision, and its tables if held here (not in a Legendre cache)
     template <typename Value>
-    struct Tables {
-        const Value* sym{nullptr};
-        const Value* asym{nullptr};
+    struct Polynomials {
+        std::unique_ptr<LegendreSource<Value>> source;
         detail::AlignedArray<Value> sym_held;
         detail::AlignedArray<Value> asym_held;
     };
 
     template <typename Value>
-    const Tables<Value>& tables() const {
+    const LegendreSource<Value>& source() const {
         if constexpr (std::is_same_v<Value, float>) {
-            return fp32_;
+            return *fp32_.source;
         }
         else {
-            return fp64_;
+            return *fp64_.source;
         }
     }
 
     template <typename Value>
-    void setup_tables(Tables<Value>&, const CacheContents& cache, const Options&);
+    void setup(Polynomials<Value>&, const CacheContents& cache, const Options&);
 
     template <typename Value>
-    void cut_negligible_latitudes(const Tables<Value>&, double cutoff);
+    void setup_tables(Polynomials<Value>&, const CacheContents& cache, const Options&);
 
-    void cut_negligible_latitudes_on_the_fly(double cutoff, double u);
+    void cache_wisdom_only(const CacheContents& cache, const Options&);
 
-    // the Legendre products: with tables by the built-in kernel (or BLAS), on the fly by BLAS (or fused)
-    bool builtin_kernel(int nb_fields) const;
-    bool on_the_fly_blas(int nrows, bool fp32) const;
+    void cut_negligible_latitudes(double cutoff);
+
+    // The first latitude used per zonal wavenumber, after those whose polynomials are negligible
+    std::vector<idx_t> first_latitudes(double cutoff) const;
 
     // latitudes of the polynomials used for a zonal wavenumber (those nearest the equator)
     int nlats_m(int jm) const { return geometry_.nlatsLegReduced - nlat0_[jm]; }
@@ -118,19 +118,13 @@ private:
     const Geometry& geometry_;
     const int truncation_;
     const Precision precision_;
-    const MatrixMultiply matrix_multiply_;
-    const InstructionSet instruction_set_;  // of the kernels (see SimdMP.h)
-    const int otf_blas_rows_;
-    const int otf_tile_;
 
     // Per zonal wavenumber, the first latitude used (see Geometry), after those whose polynomials are negligible
     std::vector<idx_t> nlat0_;
 
-    Tables<double> fp64_;  // if the working precision is fp64
-    Tables<float> fp32_;   // if the working precision is fp32
-    std::vector<size_t> sym_begin_;  // of each zonal wavenumber in the tables
-    std::vector<size_t> asym_begin_;
-    std::unique_ptr<LegendreOnTheFly> otf_;  // instead of tables
+    Polynomials<double> fp64_;  // if the working precision is fp64
+    Polynomials<float> fp32_;   // if the working precision is fp32
+    bool on_the_fly_;
     Cache exported_;
 };
 

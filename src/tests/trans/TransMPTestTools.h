@@ -72,7 +72,7 @@ inline std::vector<double> random_spectra(int T, int nb_fields, unsigned seed = 
 
 // -- instruction sets --
 
-// those of this CPU, from the scalar reference to the most capable (names as the "simd" option)
+// those of this CPU, from the scalar reference to the most capable (names as ATLAS_TRANS_MP_SIMD takes)
 inline std::vector<std::string> instruction_sets() {
     using trans::mp::InstructionSet;
     std::vector<std::string> names;
@@ -84,6 +84,16 @@ inline std::vector<std::string> instruction_sets() {
     }
     return names;
 }
+
+// The instruction set of the transforms created in a scope (they choose the CPU's best, unless the environment says)
+class InstructionSetScope {
+public:
+    explicit InstructionSetScope(const std::string& name) { ::setenv("ATLAS_TRANS_MP_SIMD", name.c_str(), 1); }
+    ~InstructionSetScope() { ::unsetenv("ATLAS_TRANS_MP_SIMD"); }
+
+    InstructionSetScope(const InstructionSetScope&)            = delete;
+    InstructionSetScope& operator=(const InstructionSetScope&) = delete;
+};
 
 // -- differences --
 

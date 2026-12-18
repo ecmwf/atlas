@@ -183,58 +183,6 @@ void compute_legendre_polynomials_lat(const double lat, double legpol[], Legendr
     compute_legendre_polynomials_lats<1>(&lat, legpol, w);
 }
 
-
-template <typename Value>
-void compute_legendre_polynomials(
-    const int truncation,           // truncation (in)
-    const int nlats,                // number of latitudes
-    const double lats[],            // latitudes in radians (in)
-    Value leg_sym[],                // values of associated Legendre functions, symmetric part
-    Value leg_asym[],               // values of associated Legendre functions, asymmetric part
-    const size_t leg_start_sym[],   // start indices for different zonal wave numbers, symmetric part
-    const size_t leg_start_asym[])  // start indices for different zonal wave numbers, asymmetric part
-{
-    constexpr int B = LegendrePolynomialsWorkspace::batch;
-    const size_t trc = eckit::into_unsigned(truncation);
-    const size_t nl  = eckit::into_unsigned(nlats);
-    std::vector<double> legpol((trc + 2) * (trc + 1) / 2 * B);
-    LegendrePolynomialsWorkspace w{truncation};
-
-    // Loop over batches of latitudes (the last one padded with its last latitude)
-    for (size_t jlat0 = 0; jlat0 < nl; jlat0 += B) {
-        const size_t nb = std::min(size_t(B), nl - jlat0);
-        double batch_lats[B];
-        for (size_t b = 0; b < size_t(B); ++b) {
-            batch_lats[b] = lats[jlat0 + std::min(b, nb - 1)];
-        }
-        compute_legendre_polynomials_lats<B>(batch_lats, legpol.data(), w);
-
-        // split polynomials into symmetric and antisymmetric parts (even and odd n - m), per zonal wavenumber m a
-        // column-major matrix of (n, latitude), with n in descending order.
-        // The choice of descending order (as the IFS trans library) is because it should be more accurate (higher
-        // wavenumbers have smaller contributions); the inverse Legendre transform splits the spectral data accordingly.
-        for (size_t b = 0; b < nb; ++b) {
-            const size_t jlat = jlat0 + b;
-            for (size_t jm = 0; jm <= trc; jm++) {
-                const size_t nsym  = (trc - jm + 2) / 2;  // number of even n - m
-                const size_t nasym = (trc - jm + 1) / 2;  // number of odd n - m
-
-                Value* sym  = leg_sym + leg_start_sym[jm] + nsym * jlat;
-                Value* asym = leg_asym + leg_start_asym[jm] + nasym * jlat;
-                for (size_t jn = trc + 1; jn-- > jm;) {
-                    ((jn - jm) % 2 == 0 ? *sym++ : *asym++) = static_cast<Value>(legpol[idxmn(trc, jm, jn) * B + b]);
-                }
-            }
-        }
-    }
-}
-
-template void compute_legendre_polynomials<double>(const int, const int, const double[], double[], double[],
-                                                   const size_t[], const size_t[]);
-template void compute_legendre_polynomials<float>(const int, const int, const double[], float[], float[],
-                                                  const size_t[], const size_t[]);
-
-
 // --------------------------------------------------------------------------------------------------------------------
 
 }  // namespace trans::mp

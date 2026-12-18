@@ -120,45 +120,182 @@ std::string TransMP::Fourier::wisdom() const {
 
 // --------------------------------------------------------------------------------------------------------------------
 
-// With FFT: where the grid's rows are among the longitudes of the global rows, and the plans (made with the wisdom of
-// a cache, by the FFTs that have wisdom); without: the matrix of the Fourier transform at the grid's longitudes
-// (regular grids: the same longitudes on every row), which sums the series of every zonal wavenumber exactly
+// --------------------------------------------------------------------------------------------------------------------
+
+class TransMP::Fourier::Transforms {
+public:
+    virtual ~Transforms() = default;
+
+    virtual void inverse(int nb_fields, const double scl_fourier[], double* const gp_fields[]) const = 0;
+    virtual void inverse(int nb_fields, const float scl_fourier[], double* const gp_fields[]) const  = 0;
+    virtual void direct(int nb_fields, int nb_wind_fields, const double* const gp_fields[],
+                        const std::vector<double>& means, double scl_fourier[], Direction) const     = 0;
+    virtual void direct(int nb_fields, int nb_wind_fields, const double* const gp_fields[],
+                        const std::vector<double>& means, float scl_fourier[], Direction) const      = 0;
+};
+
+// The matrix of the Fourier transform at the longitudes of a regular grid (the same on every row), which sums the
+// series of every zonal wavenumber exactly, in fp64 (regional grids: not performance-critical)
+class TransMP::Fourier::Matrix final : public Transforms {
+public:
+    Matrix(const StructuredGrid&, int truncation);
+
+    void inverse(int nb_fields, const double scl_fourier[], double* const gp_fields[]) const override {
+        inverse_as(nb_fields, scl_fourier, gp_fields);
+    }
+    void inverse(int nb_fields, const float scl_fourier[], double* const gp_fields[]) const override {
+        inverse_as(nb_fields, scl_fourier, gp_fields);
+    }
+    void direct(int, int, const double* const[], const std::vector<double>&, double[], Direction) const override {
+        throw_NotImplemented("TransMP: direct transforms need an FFT", Here());
+    }
+    void direct(int, int, const double* const[], const std::vector<double>&, float[], Direction) const override {
+        throw_NotImplemented("TransMP: direct transforms need an FFT", Here());
+    }
+
+private:
+    template <typename Value>
+    void inverse_as(int nb_fields, const Value scl_fourier[], double* const gp_fields[]) const;
+
+    const StructuredGrid grid_;
+    const int truncation_;
+    AlignedArray<double> dft_;
+};
+
+// FFTs of the rows of the global grid, in the precision Real: where the grid's rows are among the longitudes of the
+// global rows, and the plans (made with the wisdom of a cache, by the FFTs that have wisdom)
+template <typename Real>
+class TransMP::Fourier::FFTs final : public Transforms {
+public:
+    FFTs(const StructuredGrid&, const Geometry&, int truncation, linalg::FFT&, const char* wisdom);
+
+    void inverse(int nb_fields, const double scl_fourier[], double* const gp_fields[]) const override {
+        inverse_as(nb_fields, scl_fourier, gp_fields);
+    }
+    void inverse(int nb_fields, const float scl_fourier[], double* const gp_fields[]) const override {
+        inverse_as(nb_fields, scl_fourier, gp_fields);
+    }
+    void direct(int nb_fields, int nb_wind_fields, const double* const gp_fields[], const std::vector<double>& means,
+                double scl_fourier[], Direction direction) const override {
+        direct_as(nb_fields, nb_wind_fields, gp_fields, means, scl_fourier, direction);
+    }
+    void direct(int nb_fields, int nb_wind_fields, const double* const gp_fields[], const std::vector<double>& means,
+                float scl_fourier[], Direction direction) const override {
+        direct_as(nb_fields, nb_wind_fields, gp_fields, means, scl_fourier, direction);
+    }
+
+private:
+    void plan(const StructuredGrid& gs_global, const Geometry&, bool forward);
+
+    template <typename Value>
+    void inverse_as(int nb_fields, const Value scl_fourier[], double* const gp_fields[]) const {
+        if (regular_) {
+            inverse_regular(nb_fields, scl_fourier, gp_fields);
+        }
+        else {
+            inverse_reduced(nb_fields, scl_fourier, gp_fields);
+        }
+    }
+
+    template <typename Value, typename GpValue>
+    void inverse_regular(int nb_fields, const Value scl_fourier[], GpValue* const gp_fields[]) const;
+
+    template <typename Value, typename GpValue>
+    void inverse_reduced(int nb_fields, const Value scl_fourier[], GpValue* const gp_fields[]) const;
+
+    template <typename Acc, typename GpValue>
+    void direct_as(int nb_fields, int nb_wind_fields, const GpValue* const gp_fields[],
+                   const std::vector<double>& means, Acc scl_fourier[], Direction) const;
+
+    const StructuredGrid grid_;
+    const bool regular_;  // the global grid
+    const int truncation_;
+    linalg::FFT& fft_;
+
+    // The grid's rows in those of the global grid (regular grids: as the first row)
+    const int nlonsMaxGlobal_;
+    std::vector<idx_t> nlonsGlobal_;  // (reduced grids)
+    std::vector<idx_t> jlonMin_;      // the global row's point of each row's first
+    std::vector<double> lon0_;        // the global rows' first longitudes (radian) if any is not 0 (FFTs sample from 0)
+};
+
+// --------------------------------------------------------------------------------------------------------------------
+
 TransMP::Fourier::Fourier(const Grid& grid, const Geometry& geometry, const int truncation,
                           std::unique_ptr<linalg::FFT> fft, const bool fp32, const char* wisdom):
+    fft_(geometry.nested ? std::move(fft) : nullptr) {
+    if (not fft_) {
+        if (not RegularGrid(geometry.global)) {
+            throw_NotImplemented("TransMP: reduced grids need an FFT (fft \"OFF\" is for regular grids)", Here());
+        }
+        transforms_ = std::make_unique<Matrix>(grid, truncation);
+    }
+    else if (fp32) {
+        transforms_ = std::make_unique<FFTs<float>>(grid, geometry, truncation, *fft_, wisdom);
+    }
+    else {
+        transforms_ = std::make_unique<FFTs<double>>(grid, geometry, truncation, *fft_, wisdom);
+    }
+}
+
+TransMP::Fourier::~Fourier() = default;
+
+void TransMP::Fourier::inverse(const int nb_fields, const double scl_fourier[], double* const gp_fields[]) const {
+    transforms_->inverse(nb_fields, scl_fourier, gp_fields);
+}
+
+void TransMP::Fourier::inverse(const int nb_fields, const float scl_fourier[], double* const gp_fields[]) const {
+    transforms_->inverse(nb_fields, scl_fourier, gp_fields);
+}
+
+void TransMP::Fourier::direct(const int nb_fields, const int nb_wind_fields, const double* const gp_fields[],
+                              const std::vector<double>& means, double scl_fourier[],
+                              const Direction direction) const {
+    transforms_->direct(nb_fields, nb_wind_fields, gp_fields, means, scl_fourier, direction);
+}
+
+void TransMP::Fourier::direct(const int nb_fields, const int nb_wind_fields, const double* const gp_fields[],
+                              const std::vector<double>& means, float scl_fourier[], const Direction direction) const {
+    transforms_->direct(nb_fields, nb_wind_fields, gp_fields, means, scl_fourier, direction);
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+TransMP::Fourier::Matrix::Matrix(const StructuredGrid& grid, const int truncation):
+    grid_(grid), truncation_(truncation) {
+    const StructuredGrid& g = grid_;
+    const idx_t nlonsMax = g.nxmax();
+    dft_ = allocate_aligned<double>(2 * eckit::into_unsigned(truncation_ + 1) * eckit::into_unsigned(nlonsMax),
+                                    "Fourier coeffs");
+    ATLAS_TRACE("Fourier precomputations (NoFFT)");
+    size_t idx = 0;
+    for (int jm = 0; jm < truncation_ + 1; jm++) {
+        const double factor = jm > 0 ? 2. : 1.;
+        for (idx_t jlon = 0; jlon < nlonsMax; jlon++) {
+            const double lon = g.x(jlon, 0) * util::Constants::degreesToRadians();
+            dft_[idx++]      = +std::cos(jm * lon) * factor;  // real part
+        }
+        for (idx_t jlon = 0; jlon < nlonsMax; jlon++) {
+            const double lon = g.x(jlon, 0) * util::Constants::degreesToRadians();
+            dft_[idx++]      = -std::sin(jm * lon) * factor;  // imaginary part
+        }
+    }
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+template <typename Real>
+TransMP::Fourier::FFTs<Real>::FFTs(const StructuredGrid& grid, const Geometry& geometry, const int truncation,
+                                   linalg::FFT& fft, const char* wisdom):
     grid_(grid),
     regular_(RegularGrid(geometry.global)),
     truncation_(truncation),
-    fft_(geometry.nested ? std::move(fft) : nullptr),
-    fp32_(fp32),
+    fft_(fft),
     nlonsMaxGlobal_(StructuredGrid(geometry.global).nxmax()),
     jlonMin_(1, 0) {
     const StructuredGrid& g = grid_;
     const StructuredGrid gs_global(geometry.global);
     const idx_t nlats = g.ny();
-
-    if (not fft_) {
-        if (not regular_) {
-            throw_NotImplemented("TransMP: reduced grids need an FFT (fft \"OFF\" is for regular grids)", Here());
-        }
-
-        const idx_t nlonsMax = g.nxmax();
-        dft_ = allocate_aligned<double>(2 * eckit::into_unsigned(truncation_ + 1) * eckit::into_unsigned(nlonsMax),
-                                        "Fourier coeffs");
-        ATLAS_TRACE("Fourier precomputations (NoFFT)");
-        size_t idx = 0;
-        for (int jm = 0; jm < truncation_ + 1; jm++) {
-            const double factor = jm > 0 ? 2. : 1.;
-            for (idx_t jlon = 0; jlon < nlonsMax; jlon++) {
-                const double lon = g.x(jlon, 0) * util::Constants::degreesToRadians();
-                dft_[idx++]      = +std::cos(jm * lon) * factor;  // real part
-            }
-            for (idx_t jlon = 0; jlon < nlonsMax; jlon++) {
-                const double lon = g.x(jlon, 0) * util::Constants::degreesToRadians();
-                dft_[idx++]      = -std::sin(jm * lon) * factor;  // imaginary part
-            }
-        }
-        return;
-    }
 
     // longitudinal location of the domain within the global grid, for the FFTs of cropped grids
     auto wrapAngle = [](double angle) {
@@ -201,31 +338,26 @@ TransMP::Fourier::Fourier(const Grid& grid, const Geometry& geometry, const int 
         lon0_.clear();
     }
 
-    ATLAS_TRACE("Fourier precomputations (" + fft_->type() + ")");
+    ATLAS_TRACE("Fourier precomputations (" + fft_.type() + ")");
 
     // FFTs with wisdom (whose plans are costly): plans from the wisdom of the cache, and of the direct transforms as
     // well, for the cache to hold their wisdom (the other FFTs plan them in the first direct transform, at no cost to
     // speak of)
-    const bool measure = linalg::fft::has_wisdom(fft_->type());
+    const bool measure = linalg::fft::has_wisdom(fft_.type());
     if (measure && wisdom != nullptr) {
         Log::debug() << "TransMP: FFT wisdom from the cache" << std::endl;
-        if (not fft_->import_wisdom(wisdom)) {
+        if (not fft_.import_wisdom(wisdom)) {
             Log::warning() << "TransMP: FFT wisdom of the cache could not be imported (plans made without it)"
                            << std::endl;
         }
     }
 
-    if (fp32_) {
-        plan<float>(gs_global, geometry, measure);
-    }
-    else {
-        plan<double>(gs_global, geometry, measure);
-    }
+    plan(gs_global, geometry, measure);
 }
 
 // Plans of the inverse transforms' FFTs, and of the direct ones' if asked
 template <typename Real>
-void TransMP::Fourier::plan(const StructuredGrid& gs_global, const Geometry& geometry, const bool forward) {
+void TransMP::Fourier::FFTs<Real>::plan(const StructuredGrid& gs_global, const Geometry& geometry, const bool forward) {
     const idx_t nlats = grid_.ny();
 
     // plans are for any arrays aligned as these (pooled, as those of each transform, which then reuse them)
@@ -235,16 +367,16 @@ void TransMP::Fourier::plan(const StructuredGrid& gs_global, const Geometry& geo
     PooledBuffer<Real> out(howmany * eckit::into_unsigned(nlonsMaxGlobal_));
 
     if (regular_) {
-        fft_->plan_inverse_c2r_many(nlats, nlonsMaxGlobal_, in.data(), out.data());
+        fft_.plan_inverse_c2r_many(nlats, nlonsMaxGlobal_, in.data(), out.data());
         if (forward) {
-            fft_->plan_forward_r2c_many(nlats, nlonsMaxGlobal_, out.data(), in.data());
+            fft_.plan_forward_r2c_many(nlats, nlonsMaxGlobal_, out.data(), in.data());
         }
     }
     else {
         for (idx_t j = 0; j < geometry.nlatsLegDomain; j++) {
-            fft_->plan_inverse_c2r(gs_global.nx(geometry.jlatMinLeg + j), in.data(), out.data());
+            fft_.plan_inverse_c2r(gs_global.nx(geometry.jlatMinLeg + j), in.data(), out.data());
             if (forward) {
-                fft_->plan_forward_r2c(gs_global.nx(geometry.jlatMinLeg + j), out.data(), in.data());
+                fft_.plan_forward_r2c(gs_global.nx(geometry.jlatMinLeg + j), out.data(), in.data());
             }
         }
     }
@@ -252,35 +384,13 @@ void TransMP::Fourier::plan(const StructuredGrid& gs_global, const Geometry& geo
 
 // --------------------------------------------------------------------------------------------------------------------
 
+template <typename Real>
 template <typename Value, typename GpValue>
-void TransMP::Fourier::inverse(const int nb_fields, const Value scl_fourier[], GpValue* const gp_fields[]) const {
-    if (not fft_) {
-        inverse_dft(nb_fields, scl_fourier, gp_fields);
-    }
-    else if (fp32_) {
-        inverse_fft<float>(nb_fields, scl_fourier, gp_fields);
-    }
-    else {
-        inverse_fft<double>(nb_fields, scl_fourier, gp_fields);
-    }
-}
-
-template <typename Real, typename Value, typename GpValue>
-void TransMP::Fourier::inverse_fft(const int nb_fields, const Value scl_fourier[], GpValue* const gp_fields[]) const {
-    if (regular_) {
-        inverse_regular<Real>(nb_fields, scl_fourier, gp_fields);
-    }
-    else {
-        inverse_reduced<Real>(nb_fields, scl_fourier, gp_fields);
-    }
-}
-
-template <typename Real, typename Value, typename GpValue>
-void TransMP::Fourier::inverse_regular(const int nb_fields, const Value scl_fourier[],
+void TransMP::Fourier::FFTs<Real>::inverse_regular(const int nb_fields, const Value scl_fourier[],
                                        GpValue* const gp_fields[]) const {
     const int nlats = grid_.ny();
     const int nlons = grid_.nxmax();
-    ATLAS_TRACE("Inverse Fourier Transform (" + fft_->type() + ", RegularGrid)");
+    ATLAS_TRACE("Inverse Fourier Transform (" + fft_.type() + ", RegularGrid)");
     // scratch per call (pooled), so concurrent transforms do not share it
     const int num_complex = (nlonsMaxGlobal_ / 2) + 1;
     PooledBuffer<std::complex<Real>> in(size_t(nlats) * size_t(num_complex));
@@ -295,7 +405,7 @@ void TransMP::Fourier::inverse_regular(const int nb_fields, const Value scl_four
                        lon0_[0], 1);
             }
         }
-        fft_->inverse_c2r_many(nlats, nlonsMaxGlobal_, in.data(), out.data());
+        fft_.inverse_c2r_many(nlats, nlonsMaxGlobal_, in.data(), out.data());
 
         // global longitudes from jlonMin_, wrapping around
         GpValue* gp = gp_fields[jfld];
@@ -308,8 +418,9 @@ void TransMP::Fourier::inverse_regular(const int nb_fields, const Value scl_four
     }
 }
 
-template <typename Value, typename GpValue>
-void TransMP::Fourier::inverse_dft(const int nb_fields, const Value scl_fourier[], GpValue* const gp_fields[]) const {
+template <typename Value>
+void TransMP::Fourier::Matrix::inverse_as(const int nb_fields, const Value scl_fourier[],
+                                          double* const gp_fields[]) const {
     const int nlats = grid_.ny();
     const int nlons = grid_.nxmax();
     ATLAS_TRACE("Inverse Fourier Transform (NoFFT)");
@@ -347,12 +458,13 @@ void TransMP::Fourier::inverse_dft(const int nb_fields, const Value scl_fourier[
 // Legendre transform writes them) are read in runs of block x 16 bytes rather than 16 bytes 2 x nlats x nb_fields
 // apart (each its own cache line and page: on x86 that gather took over the FFTs for many fields); the block's FFT
 // inputs, rows per latitude and field, are written sequentially in m, and stay in cache for the FFTs that follow
-template <typename Real, typename Value, typename GpValue>
-void TransMP::Fourier::inverse_reduced(const int nb_fields, const Value scl_fourier[],
+template <typename Real>
+template <typename Value, typename GpValue>
+void TransMP::Fourier::FFTs<Real>::inverse_reduced(const int nb_fields, const Value scl_fourier[],
                                        GpValue* const gp_fields[]) const {
     const StructuredGrid& g = grid_;
     const int nlats         = g.ny();
-    ATLAS_TRACE("Inverse Fourier Transform (" + fft_->type() + ", ReducedGrid)");
+    ATLAS_TRACE("Inverse Fourier Transform (" + fft_.type() + ", ReducedGrid)");
 
     using Complex                    = std::complex<Real>;
     const std::vector<size_t> offset = row_offsets(g);  // of each latitude in the grid-point fields
@@ -395,7 +507,7 @@ void TransMP::Fourier::inverse_reduced(const int nb_fields, const Value scl_four
                 if (not lon0_.empty()) {
                     rotate(coeffs, ncopy, lon0_[jlat], 1);
                 }
-                fft_->inverse_c2r(n, coeffs, out.data());
+                fft_.inverse_c2r(n, coeffs, out.data());
 
                 // global longitudes from jlonMin_, wrapping around
                 GpValue* gp = gp_fields[jfld] + offset[jlat];
@@ -414,11 +526,12 @@ void TransMP::Fourier::inverse_reduced(const int nb_fields, const Value scl_four
 // transpose of the inverse FFT's real part, 2 for 0 < m < n / 2), up to the truncation and the latitude's n / 2.
 // Reduced grids: the FFTs of a block of latitudes and all fields, scattered per m in runs of the block's latitudes (as
 // inverse_reduced gathers them)
-template <typename Real, typename Acc, typename GpValue>
-void TransMP::Fourier::direct_fft(const int nb_fields, const int nb_wind_fields, const GpValue* const gp_fields[],
-                                  const std::vector<double>& means, Acc scl_fourier[],
-                                  const Direction direction) const {
-    ATLAS_TRACE("Direct Fourier Transform (" + fft_->type() + ")");
+template <typename Real>
+template <typename Acc, typename GpValue>
+void TransMP::Fourier::FFTs<Real>::direct_as(const int nb_fields, const int nb_wind_fields,
+                                             const GpValue* const gp_fields[], const std::vector<double>& means,
+                                             Acc scl_fourier[], const Direction direction) const {
+    ATLAS_TRACE("Direct Fourier Transform (" + fft_.type() + ")");
     using Complex           = std::complex<Real>;
     const StructuredGrid& g = grid_;
     const int nlats         = g.ny();
@@ -461,7 +574,7 @@ void TransMP::Fourier::direct_fft(const int nb_fields, const int nb_wind_fields,
             for (int jlat = 0; jlat < nlats; gp += g.nx(jlat), jlat++) {
                 place(in.data() + size_t(n) * size_t(jlat), n, jlat, jfld, gp);
             }
-            fft_->forward_r2c_many(nlats, n, in.data(), out.data());
+            fft_.forward_r2c_many(nlats, n, in.data(), out.data());
             for (int jlat = 0; jlat < nlats && not lon0_.empty(); jlat++) {
                 rotate(out.data() + size_t(num_complex) * size_t(jlat), ncopy, lon0_[0], -1);
             }
@@ -495,7 +608,7 @@ void TransMP::Fourier::direct_fft(const int nb_fields, const int nb_wind_fields,
             ncopy_max      = std::max(ncopy_max, std::min(n / 2 + 1, truncation_ + 1));
             for (int jfld = 0; jfld < nb_fields; ++jfld) {
                 place(in.data(), n, jlat, jfld, gp_fields[jfld] + offset[jlat]);
-                fft_->forward_r2c(n, in.data(), row_of(l, jfld));
+                fft_.forward_r2c(n, in.data(), row_of(l, jfld));
                 if (not lon0_.empty()) {
                     rotate(row_of(l, jfld), std::min(n / 2 + 1, truncation_ + 1), lon0_[jlat], -1);
                 }
@@ -517,22 +630,7 @@ void TransMP::Fourier::direct_fft(const int nb_fields, const int nb_wind_fields,
     }
 }
 
-template <typename Acc, typename GpValue>
-void TransMP::Fourier::direct(const int nb_fields, const int nb_wind_fields, const GpValue* const gp_fields[],
-                              const std::vector<double>& means, Acc scl_fourier[], const Direction direction) const {
-    if (fp32_) {
-        direct_fft<float>(nb_fields, nb_wind_fields, gp_fields, means, scl_fourier, direction);
-    }
-    else {
-        direct_fft<double>(nb_fields, nb_wind_fields, gp_fields, means, scl_fourier, direction);
-    }
-}
-
-template void TransMP::Fourier::inverse<double, double>(int, const double[], double* const[]) const;
-template void TransMP::Fourier::inverse<float, double>(int, const float[], double* const[]) const;
-template void TransMP::Fourier::direct<double, double>(int, int, const double* const[], const std::vector<double>&,
-                                                       double[], Direction) const;
-template void TransMP::Fourier::direct<float, double>(int, int, const double* const[], const std::vector<double>&,
-                                                      float[], Direction) const;
+template class TransMP::Fourier::FFTs<double>;
+template class TransMP::Fourier::FFTs<float>;
 
 }  // namespace atlas::trans::mp

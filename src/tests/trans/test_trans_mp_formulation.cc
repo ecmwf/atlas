@@ -9,7 +9,7 @@
  */
 
 // The "mp" spectral transforms against their formulation (see TransMPTestTools.h), in every configuration of the
-// Legendre polynomials (tables computed by the recurrence or by Belousov's method, or on the fly), working precision
+// Legendre polynomials (tables, or on the fly), working precision
 // (fp64, fp32) and instruction set of the kernels (the scalar reference, and the vector ones of the CPU, see SimdMP.h):
 // - inverse transforms: spherical harmonics, on regular and reduced Gaussian grids, global and cropped; every m up
 //   to the truncation, scalars alone or with winds
@@ -46,6 +46,7 @@ struct Configuration {
     std::string name;
     util::Config config;
     double tolerance;  // relative to the largest value, of results accurate to the working precision
+    std::string simd;  // the instruction set of the kernels
 };
 
 std::vector<Configuration> configurations() {
@@ -53,31 +54,30 @@ std::vector<Configuration> configurations() {
     for (const auto& simd : instruction_sets()) {
         const std::vector<std::string> precisions{"fp64", "fp32"};
         for (const std::string& precision : precisions) {
-            const std::vector<std::pair<std::string, std::string>> formulations{
-                {"table", "recurrence"}, {"table", "belousov"}, {"on-the-fly", "recurrence"}};
-            for (const auto& formulation : formulations) {
-                const std::string& legendre = formulation.first;
-                const std::string& tables   = formulation.second;
+            const std::vector<std::string> legendres{"table", "on-the-fly"};
+            for (const std::string& legendre : legendres) {
                 util::Config config = option::type("mp");
                 config.set("legendre_precision", precision);
                 config.set("legendre", legendre);
-                config.set("legendre_tables", tables);
-                config.set("simd", simd);
-                const std::string name =
-                    (legendre == "table" ? "tables (" + tables + ")" : legendre) + " " + precision + " " + simd;
-                c.push_back({name, config, precision == "fp64" ? 1.e-12 : 2.e-6});
+                c.push_back({legendre + " " + precision + " " + simd, config, precision == "fp64" ? 1.e-12 : 2.e-6,
+                             simd});
             }
         }
     }
     // (the precision of the FFTs is apart from that of the Legendre transforms)
     if (linalg::fft::has_fp32(linalg::fft::resolve("auto"))) {
-        c.push_back({"FFTs in fp32", option::type("mp") | util::Config("fft_precision", "fp32"), 2.e-6});
+        c.push_back({"FFTs in fp32", option::type("mp") | util::Config("fft_precision", "fp32"), 2.e-6, "auto"});
     }
     return c;
 }
 
 const std::vector<std::string> gaussian_grids{"F24", "O24", "N24"};  // regular, octahedral and classic reduced
 const int T = 21;                                                    // (below the grids' cubic truncation)
+
+// (wholly in the southern hemisphere, across the Greenwich meridian)
+Domain southern_africa() {
+    return RectangularDomain({-10., 55.}, {-60., -10.});
+}
 
 Domain europe() {
     return RectangularDomain({-25., 45.}, {30., 75.});
@@ -172,6 +172,7 @@ CASE("inverse transforms: spherical harmonics, regular and reduced Gaussian grid
     const int nb  = int(h.size());
     const auto sp = harmonic_spectra(h);
     for (const auto& c : configurations()) {
+        const InstructionSetScope simd(c.simd);
         for (const auto& gridname : gaussian_grids) {
             const std::vector<bool> crops{false, true};
             for (bool cropped : crops) {
@@ -208,6 +209,7 @@ CASE("inverse transforms: every m up to the truncation (m = T), scalars alone an
     }
     const std::vector<double> zero(nb_spectral(Tm, 1), 0.);
     for (const auto& c : configurations()) {
+        const InstructionSetScope simd(c.simd);
         const Trans trans(Grid("F16"), Tm, c.config);
         const size_t ngp = size_t(trans.grid().size());
         const auto ref   = harmonic_fields(trans.grid(), h);
@@ -230,6 +232,7 @@ CASE("direct transforms: the coefficients of spherical harmonics (Gaussian quadr
     const int nb   = int(h.size());
     const auto ref = harmonic_spectra(h);
     for (const auto& c : configurations()) {
+        const InstructionSetScope simd(c.simd);
         for (const auto& gridname : gaussian_grids) {
             const Trans trans(Grid(gridname), T, c.config);
             const auto sp = dirtrans(trans, harmonic_fields(trans.grid(), h), nb);
@@ -251,6 +254,7 @@ CASE("grids not starting at longitude 0: inverse and direct transforms at their 
     const StructuredGrid gaussian(StructuredGrid::XSpace(grid::LinearSpacing(3.75, 363.75, 96, false)),
                                   StructuredGrid::YSpace(grid::GaussianSpacing(48)));
     for (const auto& c : configurations()) {
+        const InstructionSetScope simd(c.simd);
         for (const Grid& grid : std::vector<Grid>{Grid("S64x32"), gaussian}) {  // (S64x32: no pole rows)
             const Trans trans(grid, T, c.config);
             EXPECT(max_relative_difference(invtrans(trans, sp, nb), harmonic_fields(grid, h)) < c.tolerance);
@@ -288,6 +292,7 @@ CASE("winds: rotational and divergent flows of degree 1, inverse (global and cro
         return gp;
     };
     for (const auto& c : configurations()) {
+        const InstructionSetScope simd(c.simd);
         for (const auto& gridname : gaussian_grids) {
             const std::vector<bool> crops{false, true};
             for (bool cropped : crops) {
@@ -320,6 +325,7 @@ CASE("winds: rotational and divergent flows of degree 1, inverse (global and cro
 CASE("round trips: spectral -> grid -> spectral, exact on regular Gaussian grids (scalars and winds)") {
     const int Tr = 31;
     for (const auto& c : configurations()) {
+        const InstructionSetScope simd(c.simd);
         const Trans trans(Grid("F32"), Tr, c.config);
         const auto sp = random_spectra(Tr, 3);
         EXPECT(max_relative_difference(dirtrans(trans, invtrans(trans, sp, 3), 3), sp) < c.tolerance);
@@ -352,6 +358,7 @@ CASE("linear, field by field: many fields (scalars with winds) at once as each o
     const auto vor = random_spectra(Tr, nb_pairs, 2, true);
     const auto div = random_spectra(Tr, nb_pairs, 3, true);
     for (const auto& c : configurations()) {
+        const InstructionSetScope simd(c.simd);
         const std::vector<std::string> gridnames{"F64", "O64"};
         for (const std::string& gridname : gridnames) {
             const Trans trans(Grid(gridname), Tr, c.config);
@@ -391,36 +398,40 @@ CASE("linear, field by field: many fields (scalars with winds) at once as each o
 CASE("cropped grids: the global transform at the points of the domain") {
     const auto sp = random_spectra(T, 2);
     for (const auto& c : configurations()) {
+        const InstructionSetScope simd(c.simd);
         for (const auto& gridname : gaussian_grids) {
-            const Grid global(gridname);
-            const Trans whole(global, T, c.config);
-            const Trans crop(global, europe(), T, c.config);
-            const auto gp_global = invtrans(whole, sp, 2);
-            const auto gp_crop   = invtrans(crop, sp, 2);
+            const std::vector<Domain> domains{europe(), southern_africa()};
+            for (const Domain& domain : domains) {
+                const Grid global(gridname);
+                const Trans whole(global, T, c.config);
+                const Trans crop(global, domain, T, c.config);
+                const auto gp_global = invtrans(whole, sp, 2);
+                const auto gp_crop   = invtrans(crop, sp, 2);
 
-            // the global points by (latitude, longitude in [0, 360)), in micro-degrees
-            auto key = [](PointLonLat p) {
-                const double lon = std::fmod(std::fmod(p.lon(), 360.) + 360., 360.);
-                return std::make_pair(std::llround(p.lat() * 1.e6), std::llround(lon * 1.e6) % 360000000);
-            };
-            std::map<std::pair<long long, long long>, size_t> index;
-            size_t i = 0;
-            for (const auto p : global.lonlat()) {
-                index[key(p)] = i++;
-            }
-            const size_t ng = size_t(global.size());
-            const size_t nc = size_t(crop.grid().size());
-            std::vector<double> ref;
-            for (int f = 0; f < 2; ++f) {
-                for (const auto p : crop.grid().lonlat()) {
-                    ATLAS_ASSERT(index.count(key(p)) == 1);
-                    ref.push_back(gp_global[ng * size_t(f) + index[key(p)]]);
+                // the global points by (latitude, longitude in [0, 360)), in micro-degrees
+                auto key = [](PointLonLat p) {
+                    const double lon = std::fmod(std::fmod(p.lon(), 360.) + 360., 360.);
+                    return std::make_pair(std::llround(p.lat() * 1.e6), std::llround(lon * 1.e6) % 360000000);
+                };
+                std::map<std::pair<long long, long long>, size_t> index;
+                size_t i = 0;
+                for (const auto p : global.lonlat()) {
+                    index[key(p)] = i++;
                 }
+                const size_t ng = size_t(global.size());
+                const size_t nc = size_t(crop.grid().size());
+                std::vector<double> ref;
+                for (int f = 0; f < 2; ++f) {
+                    for (const auto p : crop.grid().lonlat()) {
+                        ATLAS_ASSERT(index.count(key(p)) == 1);
+                        ref.push_back(gp_global[ng * size_t(f) + index[key(p)]]);
+                    }
+                }
+                ATLAS_ASSERT(ref.size() == 2 * nc);
+                const double err = max_relative_difference(gp_crop, ref);
+                Log::info() << c.name << " " << gridname << ": " << err << std::endl;
+                EXPECT(err < c.tolerance);
             }
-            ATLAS_ASSERT(ref.size() == 2 * nc);
-            const double err = max_relative_difference(gp_crop, ref);
-            Log::info() << c.name << " " << gridname << ": " << err << std::endl;
-            EXPECT(err < c.tolerance);
         }
     }
 }
