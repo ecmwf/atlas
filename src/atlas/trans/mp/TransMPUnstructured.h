@@ -37,7 +37,7 @@ public:
                  IOValue* const gp_fields[]) const;
 
 private:
-    const Grid grid_;
+    std::vector<PointLonLat> points_;
     const int truncation_;
     const bool warn_;
     std::vector<double> precomputed_;  // the polynomials of each point, if precomputed

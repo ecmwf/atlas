@@ -30,6 +30,7 @@
 #include "atlas/grid.h"
 #include "atlas/linalg/fft/FFTWMeasure.h"
 #include "atlas/option.h"
+#include "atlas/parallel/omp/omp.h"
 #include "atlas/runtime/AtlasTool.h"
 #include "atlas/runtime/Log.h"
 #include "atlas/trans/LegendreCacheCreator.h"
@@ -90,6 +91,7 @@ public:
         add_option(new SimpleOption<std::string>("legendre", "mp polynomials: on-the-fly or table (default: mp's)"));
         add_option(new SimpleOption<std::string>("cache", "the Legendre cache file, created if it does not exist "
                                                           "(default: <uid>.legendre)"));
+        add_option(new SimpleOption<long>("num-threads", "threads of OpenMP (default: OMP_NUM_THREADS)"));
         add_option(new SimpleOption<long>("fields", "number of scalar fields (default 70)"));
         add_option(new SimpleOption<long>("vordiv", "number of vorticity/divergence pairs, to u/v (default 15)"));
         add_option(new SimpleOption<std::string>("area", "the grid cropped to North/West/South/East (default: global)"));
@@ -105,6 +107,10 @@ int Tool::execute(const Args& args) {
     const std::string fft_precision = args.getString("fft_precision", "fp64");
     const std::string legendre  = args.getString("legendre", "");
     const int nb_scalar         = int(args.getLong("fields", 70));
+
+    if (long num_threads = 0; args.get("num-threads", num_threads) && num_threads > 0) {
+        atlas_omp_set_num_threads(int(num_threads));
+    }
     const int nb_vordiv         = int(args.getLong("vordiv", 15));
 
     util::Config config = option::type(backend);
@@ -181,7 +187,7 @@ int Tool::execute(const Args& args) {
 
     const auto planned = linalg::FFTWMeasure::planned();
     Log::info() << std::setprecision(6) << "RESULT grid=" << gridname << (area.empty() ? "" : "[" + area + "]")
-                << " T=" << T << " backend=" << backend
+                << " T=" << T << " num_threads=" << atlas_omp_get_max_threads() << " backend=" << backend
                 << " legendre_precision=" << (backend == "mp" ? precision : "fp64")
                 << " fft=" << (fft.empty() ? "default" : fft) << " fft_precision=" << fft_precision
                 << " legendre=" << (legendre.empty() ? "default" : legendre) << " fields=" << nb_scalar

@@ -23,6 +23,7 @@
 #include "eckit/log/Bytes.h"
 
 #include "atlas/library/defines.h"
+#include "atlas/parallel/omp/omp.h"
 #include "atlas/runtime/Exception.h"
 #include "atlas/runtime/Log.h"
 #include "atlas/runtime/Trace.h"
@@ -419,8 +420,8 @@ void TransMP::Legendre::inverse(const int nlats, const std::vector<SpectralField
     const int nb_fields = int(spectra.size());
 
     const size_t nrows_max = 2 * spectra.size();
-    const auto products    = source<Value>().products(int(nrows_max));
-    ATLAS_TRACE(std::string("Inverse Legendre Transform (matrix_multiply=") + products->matrix_multiply() + ")");
+    ATLAS_TRACE(std::string("Inverse Legendre Transform (matrix_multiply=") +
+                source<Value>().products(int(nrows_max))->matrix_multiply() + ")");
 
     // per m: hemisphere latitudes (closest to the equator) where m is not negligible (reduced grid truncation),
     // numbers of symmetric/antisymmetric total wavenumbers (nasym >= 1 as m <= truncation_), and of rows (real and
@@ -474,18 +475,27 @@ void TransMP::Legendre::inverse(const int nlats, const std::vector<SpectralField
     for (int jm = 0; jm <= truncation_; jm++) {
         nlats_max = std::max<int>(nlats_max, nlats_m(jm));
     }
-    PooledBuffer<Value> spectra_sym(nrows_max * nsym_m(0));
-    PooledBuffer<Value> spectra_asym(nrows_max * nasym_m(0));
-    PooledBuffer<Value> fourier_sym(nrows_max * size_t(nlats_max));
-    PooledBuffer<Value> fourier_asym(nrows_max * size_t(nlats_max));
 
-    for (int jm = 0; jm <= truncation_; jm++) {
-        if (const int n = nlats_m(jm); n > 0) {
-            split(jm, spectra_sym.data(), spectra_asym.data());
-            products->inverse(jm, nlat0_[jm], n, nrows_m(jm), spectra_sym.data(), spectra_asym.data(),
-                              fourier_sym.data(), fourier_asym.data());
+    // Zonal wavenumbers are independent, each writing its own Fourier coefficients: shared between threads, each
+    // with its products and workspace. They are dealt out in turn (thread 0 takes m = 0, N, 2N, ...), as the work of
+    // m falls steadily from m = 0 to the truncation: every thread then has as much, and always the same
+    atlas_omp_parallel {
+        const auto products = source<Value>().products(int(nrows_max));
+
+        PooledBuffer<Value> spectra_sym(nrows_max * nsym_m(0));
+        PooledBuffer<Value> spectra_asym(nrows_max * nasym_m(0));
+        PooledBuffer<Value> fourier_sym(nrows_max * size_t(nlats_max));
+        PooledBuffer<Value> fourier_asym(nrows_max * size_t(nlats_max));
+
+        atlas_omp_pragma(omp for schedule(static, 1))
+        for (int jm = 0; jm <= truncation_; jm++) {
+            if (const int n = nlats_m(jm); n > 0) {
+                split(jm, spectra_sym.data(), spectra_asym.data());
+                products->inverse(jm, nlat0_[jm], n, nrows_m(jm), spectra_sym.data(), spectra_asym.data(),
+                                  fourier_sym.data(), fourier_asym.data());
+            }
+            merge(jm, fourier_sym.data(), fourier_asym.data());
         }
-        merge(jm, fourier_sym.data(), fourier_asym.data());
     }
 }
 
@@ -502,9 +512,8 @@ void TransMP::Legendre::direct(const int nlats, const Value scl_fourier[],
     const double* weights = direct ? geometry_.gaussian_weights().data() : nullptr;
 
     const size_t nrows_max = 2 * spectra.size();
-    const auto products    = source<Value>().products(int(nrows_max));
     ATLAS_TRACE(std::string(direct ? "Direct" : "Adjoint") + " Legendre Transform (matrix_multiply=" +
-                products->matrix_multiply() + ")");
+                source<Value>().products(int(nrows_max))->matrix_multiply() + ")");
 
     auto nsym_m           = [this](int jm) { return num_n(truncation_ + 1, jm, true); };
     auto nasym_m          = [this](int jm) { return num_n(truncation_ + 1, jm, false); };
@@ -571,17 +580,24 @@ void TransMP::Legendre::direct(const int nlats, const Value scl_fourier[],
     for (int jm = 0; jm <= truncation_; jm++) {
         nlats_max = std::max<int>(nlats_max, nlats_m(jm));
     }
-    PooledBuffer<Value> fourier_sym(nrows_max * size_t(nlats_max));
-    PooledBuffer<Value> fourier_asym(nrows_max * size_t(nlats_max));
-    PooledBuffer<Value> spectra_sym(nrows_max * nsym_m(0));
-    PooledBuffer<Value> spectra_asym(nrows_max * nasym_m(0));
 
-    for (int jm = 0; jm <= truncation_; jm++) {
-        if (const int n = nlats_m(jm); n > 0) {
-            combine(jm, fourier_sym.data(), fourier_asym.data());
-            products->direct(jm, nlat0_[jm], n, nrows_m(jm), fourier_sym.data(), fourier_asym.data(),
-                             spectra_sym.data(), spectra_asym.data());
-            scatter(jm, spectra_sym.data(), spectra_asym.data());
+    // (shared between threads as the inverse transform: each zonal wavenumber writes its own spectral coefficients)
+    atlas_omp_parallel {
+        const auto products = source<Value>().products(int(nrows_max));
+
+        PooledBuffer<Value> fourier_sym(nrows_max * size_t(nlats_max));
+        PooledBuffer<Value> fourier_asym(nrows_max * size_t(nlats_max));
+        PooledBuffer<Value> spectra_sym(nrows_max * nsym_m(0));
+        PooledBuffer<Value> spectra_asym(nrows_max * nasym_m(0));
+
+        atlas_omp_pragma(omp for schedule(static, 1))
+        for (int jm = 0; jm <= truncation_; jm++) {
+            if (const int n = nlats_m(jm); n > 0) {
+                combine(jm, fourier_sym.data(), fourier_asym.data());
+                products->direct(jm, nlat0_[jm], n, nrows_m(jm), fourier_sym.data(), fourier_asym.data(),
+                                 spectra_sym.data(), spectra_asym.data());
+                scatter(jm, spectra_sym.data(), spectra_asym.data());
+            }
         }
     }
 }

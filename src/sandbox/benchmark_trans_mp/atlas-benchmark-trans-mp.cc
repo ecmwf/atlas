@@ -36,6 +36,7 @@
 
 #include "atlas/grid.h"
 #include "atlas/option.h"
+#include "atlas/parallel/omp/omp.h"
 #include "atlas/runtime/AtlasTool.h"
 #include "atlas/runtime/Log.h"
 #include "atlas/runtime/Trace.h"
@@ -129,6 +130,7 @@ public:
         add_option(new SimpleOption<std::string>("vordiv-list",
                                                  "numbers of vorticity/divergence pairs, comma-separated, as "
                                                  "--fields-list (after it)"));
+        add_option(new SimpleOption<long>("num-threads", "threads of OpenMP (default: OMP_NUM_THREADS)"));
         add_option(new SimpleOption<long>("niter", "number of timed iterations (default 5)"));
         add_option(new SimpleOption<std::string>("polar_cutoff",
                                                  "mp polar latitudes cut: auto (default), off, or the threshold"));
@@ -156,6 +158,10 @@ int Tool::execute(const Args& args) {
     const std::string reference = args.getString("reference", "local");
     const std::string mm        = args.getString("matrix_multiply", "");
     const int niter             = int(args.getLong("niter", 5));
+
+    if (long num_threads = 0; args.get("num-threads", num_threads) && num_threads > 0) {
+        atlas_omp_set_num_threads(int(num_threads));
+    }
     const bool separate         = args.getString("layout", "interleaved") == "separate";
     const bool pointers         = args.getBool("pointers", false);
     ATLAS_ASSERT(not pointers || (separate && backend == "mp"), "--pointers requires --layout=separate and mp");
@@ -327,7 +333,7 @@ int Tool::execute(const Args& args) {
         }
 
         Log::info() << std::setprecision(6) << "RESULT grid=" << gridname << (area.empty() ? "" : "[" + area + "]")
-                    << " T=" << T << " backend=" << backend
+                    << " T=" << T << " num_threads=" << atlas_omp_get_max_threads() << " backend=" << backend
                     << " legendre_precision=" << (backend == "mp" ? precision : "fp64")
                     << " matrix_multiply=" << (mm.empty() ? "default" : mm)
                     << " polar_cutoff=" << (cutoff.empty() ? "auto" : cutoff)

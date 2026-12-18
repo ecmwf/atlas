@@ -17,6 +17,7 @@
 #include "eckit/utils/SafeCasts.h"
 
 #include "atlas/grid/Iterator.h"
+#include "atlas/parallel/omp/omp.h"
 #include "atlas/runtime/Log.h"
 #include "atlas/runtime/Trace.h"
 #include "atlas/trans/mp/LegendrePolynomialsMP.h"
@@ -28,14 +29,19 @@ namespace atlas::trans::mp {
 using namespace detail;
 
 TransMP::Unstructured::Unstructured(const Grid& grid, const int truncation, const bool precompute, const bool warn):
-    grid_(grid), truncation_(truncation), warn_(warn) {
+    truncation_(truncation), warn_(warn) {
+    // (the points, once: transforms share them between threads)
+    for (const PointLonLat p : grid.lonlat()) {
+        points_.push_back(p);
+    }
+
     if (not precompute) {
         return;
     }
 
     ATLAS_TRACE("Legendre precomputations (unstructured)");
     const size_t size = legendre_size(eckit::into_unsigned(truncation_ + 1));
-    const size_t npts = eckit::into_unsigned(grid_.size());
+    const size_t npts = points_.size();
     if (warn_) {
         Log::warning() << "TransMP: precomputing the Legendre polynomials of each point of an unstructured grid: "
                        << eckit::Bytes(sizeof(double) * size * npts) << " (" << eckit::Bytes(sizeof(double) * size)
@@ -44,10 +50,9 @@ TransMP::Unstructured::Unstructured(const Grid& grid, const int truncation, cons
 
     precomputed_.resize(size * npts);
     LegendrePolynomialsWorkspace workspace(truncation_ + 1);
-    size_t ip = 0;
-    for (const PointLonLat p : grid_.lonlat()) {
-        compute_legendre_polynomials_lat(p.lat() * util::Constants::degreesToRadians(),
-                                         precomputed_.data() + size * ip++, workspace);
+    for (size_t ip = 0; ip < npts; ++ip) {
+        compute_legendre_polynomials_lat(points_[ip].lat() * util::Constants::degreesToRadians(),
+                                         precomputed_.data() + size * ip, workspace);
     }
 }
 
@@ -62,56 +67,60 @@ void TransMP::Unstructured::inverse(const std::vector<SpectralField<IOValue>>& s
 
     const int trc     = truncation_ + 1;  // of the polynomials
     const size_t size = legendre_size(eckit::into_unsigned(trc));
-    LegendrePolynomialsWorkspace workspace(trc);
-    std::vector<double> legendre(precomputed_.empty() ? size : 0);
-    std::vector<double> cos_m(eckit::into_unsigned(trc + 1));
-    std::vector<double> sin_m(cos_m.size());
+    const long npts = long(points_.size());
 
-    size_t ip = 0;
-    for (const PointLonLat p : grid_.lonlat()) {
-        const double lon = p.lon() * util::Constants::degreesToRadians();
-        const double lat = p.lat() * util::Constants::degreesToRadians();
-        const double* P = legendre.data();
-        if (not precomputed_.empty()) {
-            P = precomputed_.data() + size * ip;
-        }
-        else {
-            compute_legendre_polynomials_lat(lat, legendre.data(), workspace);
-        }
+    // Points are independent: shared between threads, each with its polynomials and workspace
+    atlas_omp_parallel {
+        LegendrePolynomialsWorkspace workspace(trc);
+        std::vector<double> legendre(precomputed_.empty() ? size : 0);
+        std::vector<double> cos_m(eckit::into_unsigned(trc + 1));
+        std::vector<double> sin_m(cos_m.size());
 
-        for (int m = 0; m <= trc; m++) {
-            cos_m[m] = std::cos(m * lon);
-            sin_m[m] = std::sin(m * lon);
-        }
-
-        for (size_t jfld = 0; jfld < spectra.size(); jfld++) {
-            const auto& field = spectra[jfld];
-            const int T       = field.truncation;
-            double value      = 0.;
-            for (int m = 0; m <= T; m++) {
-                const double* Pm = P + size_t((2 * trc + 3 - m) * m / 2) - size_t(m);  // indexed by n
-                const size_t k0  = size_t((2 * T + 3 - m) * m / 2) - size_t(m);     // of (m, n) in the field
-                double re        = 0.;
-                double im        = 0.;
-                for (int n = m; n <= T; n++) {
-                    re += static_cast<double>(field[2 * (k0 + size_t(n))]) * Pm[n];
-                    im += static_cast<double>(field[2 * (k0 + size_t(n)) + 1]) * Pm[n];
-                }
-                value += m == 0 ? re : 2. * (re * cos_m[m] - im * sin_m[m]);
-            }
-
-            if (int(jfld) >= nb_wind_fields) {
-                gp_fields[jfld][ip] = static_cast<IOValue>(value);
-            }
-            else if (std::abs(p.lat()) == 90.) {
-                gp_fields[jfld][ip] = static_cast<IOValue>(PoleWind<double>(field, p.lat() < 0.).at(lon));
+        atlas_omp_for (long ip = 0; ip < npts; ++ip) {
+            const PointLonLat& p = points_[size_t(ip)];
+            const double lon = p.lon() * util::Constants::degreesToRadians();
+            const double lat = p.lat() * util::Constants::degreesToRadians();
+            const double* P = legendre.data();
+            if (not precomputed_.empty()) {
+                P = precomputed_.data() + size * size_t(ip);
             }
             else {
-                const double latw = std::clamp(p.lat(), -latPole, latPole) * util::Constants::degreesToRadians();
-                gp_fields[jfld][ip] = static_cast<IOValue>(value / std::cos(latw));
+                compute_legendre_polynomials_lat(lat, legendre.data(), workspace);
+            }
+
+            for (int m = 0; m <= trc; m++) {
+                cos_m[m] = std::cos(m * lon);
+                sin_m[m] = std::sin(m * lon);
+            }
+
+            for (size_t jfld = 0; jfld < spectra.size(); jfld++) {
+                const auto& field = spectra[jfld];
+                const int T       = field.truncation;
+                double value      = 0.;
+                for (int m = 0; m <= T; m++) {
+                    const double* Pm = P + size_t((2 * trc + 3 - m) * m / 2) - size_t(m);  // indexed by n
+                    const size_t k0  = size_t((2 * T + 3 - m) * m / 2) - size_t(m);     // of (m, n) in the field
+                    double re        = 0.;
+                    double im        = 0.;
+                    for (int n = m; n <= T; n++) {
+                        re += static_cast<double>(field[2 * (k0 + size_t(n))]) * Pm[n];
+                        im += static_cast<double>(field[2 * (k0 + size_t(n)) + 1]) * Pm[n];
+                    }
+                    value += m == 0 ? re : 2. * (re * cos_m[m] - im * sin_m[m]);
+                }
+
+                if (int(jfld) >= nb_wind_fields) {
+                    gp_fields[jfld][ip] = static_cast<IOValue>(value);
+                }
+                else if (std::abs(p.lat()) == 90.) {
+                    gp_fields[jfld][ip] = static_cast<IOValue>(PoleWind<double>(field, p.lat() < 0.).at(lon));
+                }
+                else {
+                    const double latw = std::clamp(p.lat(), -latPole, latPole) * util::Constants::degreesToRadians();
+                    gp_fields[jfld][ip] = static_cast<IOValue>(value / std::cos(latw));
+                }
             }
         }
-        ++ip;
     }
 }
 

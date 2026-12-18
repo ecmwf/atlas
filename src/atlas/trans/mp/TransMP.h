@@ -86,8 +86,12 @@ struct SpectralFields;
 /// TransMP::Legendre::options) and the instruction set of the vectorised kernels (ATLAS_TRANS_MP_SIMD, see
 /// SimdMP.h: by default the CPU's best).
 ///
-/// Threads. One transform can be used by several threads at once: transforms keep no state between calls, their
-/// workspace is per call, and they copy no atlas handles (whose reference counts are not thread-safe).
+/// Threads. A transform uses the threads of OpenMP (OMP_NUM_THREADS; one in builds without OpenMP): zonal wavenumbers
+/// in the Legendre transforms, and blocks of latitudes in the Fourier transforms, are shared between them, each
+/// writing its own part of the result. Results do not depend on the number of threads. BLAS is to run on one thread
+/// (as OPENBLAS_NUM_THREADS=1), not to compete with them.
+/// One transform can also be used by several threads at once: transforms keep no state between calls, their workspace
+/// is per call and per thread, and they copy no atlas handles (whose reference counts are not thread-safe).
 ///
 /// Direct transforms (Gaussian quadrature, with the Legendre tables and products of the inverse transforms):
 /// - the (area-weighted) mean of each field is removed before the transform, in fp64, and added back to its (0, 0)

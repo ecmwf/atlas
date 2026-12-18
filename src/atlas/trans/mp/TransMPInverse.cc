@@ -20,6 +20,7 @@
 #include "atlas/field.h"
 #include "atlas/grid/Iterator.h"
 #include "atlas/grid/StructuredGrid.h"
+#include "atlas/parallel/omp/omp.h"
 #include "atlas/runtime/Exception.h"
 #include "atlas/runtime/Log.h"
 #include "atlas/runtime/Trace.h"
@@ -281,18 +282,21 @@ void TransMP::invtrans_structured(const std::vector<SpectralField<IOValue>>& spe
             const double lat = std::clamp(g.y(j), -latPole, latPole);
             coslatinvs[j]    = static_cast<IOValue>(1. / std::cos(lat * util::Constants::degreesToRadians()));
         }
-        for (idx_t jfld = 0; jfld < nb_wind_fields; jfld++) {
-            IOValue* gp = gp_fields[jfld];
-            for (idx_t jlat = 0; jlat < nlats; jlat++) {
-                for (idx_t jlon = 0, nx = g.nx(jlat); jlon < nx; jlon++) {
-                    *gp++ *= coslatinvs[jlat];
+
+        const std::vector<size_t> offset = row_offsets(g);  // of each latitude in the grid-point fields
+
+        atlas_omp_parallel_for (idx_t jlat = 0; jlat < nlats; jlat++) {
+            const idx_t nx = g.nx(jlat);
+            for (idx_t jfld = 0; jfld < nb_wind_fields; jfld++) {
+                IOValue* gp = gp_fields[jfld] + offset[jlat];
+                for (idx_t jlon = 0; jlon < nx; jlon++) {
+                    gp[jlon] *= coslatinvs[jlat];
                 }
             }
         }
 
         // Pole rows: the limit of U/cos(lat) (PoleWind, in the working precision), as the division (at latPole above)
         // amplifies the rounding errors of U by 1/cos(latPole) ~ 6e8 (meaningless winds in fp32)
-        const std::vector<size_t> offset = row_offsets(g);
         for (idx_t jlat = 0; jlat < nlats; jlat++) {
             const double y = g.y(jlat);
             if (std::abs(y) != 90.) {

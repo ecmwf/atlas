@@ -31,6 +31,7 @@
 
 #include "atlas/grid.h"
 #include "atlas/option.h"
+#include "atlas/parallel/omp/omp.h"
 #include "atlas/runtime/AtlasTool.h"
 #include "atlas/runtime/Log.h"
 #include "atlas/runtime/Trace.h"
@@ -91,6 +92,7 @@ public:
         add_option(new SimpleOption<std::string>("matrix_multiply", "Legendre products (default auto)"));
         add_option(new SimpleOption<std::string>("fields-list", "numbers of scalar fields, comma-separated"));
         add_option(new SimpleOption<std::string>("vordiv-list", "numbers of wind pairs, comma-separated"));
+        add_option(new SimpleOption<long>("num-threads", "threads of OpenMP (default: OMP_NUM_THREADS)"));
         add_option(new SimpleOption<long>("niter", "number of timed iterations (default 3)"));
         add_option(new SimpleOption<std::string>("fft", "FFT backend, e.g. fftw-estimate or fftw-measure (default: mp's)"));
         add_option(new SimpleOption<std::string>("fft_precision", "precision of mp's FFTs: fp64 or fp32 (default fp64)"));
@@ -111,6 +113,10 @@ int Tool::execute(const Args& args) {
     const std::string fft       = args.getString("fft", "");
     const std::string fft_precision = args.getString("fft_precision", "fp64");
     const int niter             = int(args.getLong("niter", 3));
+
+    if (long num_threads = 0; args.get("num-threads", num_threads) && num_threads > 0) {
+        atlas_omp_set_num_threads(int(num_threads));
+    }
     const bool single           = args.getBool("single", true);
     const long ls_iterations    = args.getLong("least_squares_max_iterations", 100);
 
@@ -273,7 +279,7 @@ int Tool::execute(const Args& args) {
         const double single_s = single ? (dirtrans_single(), time(dirtrans_single, "dirtrans one call per field")) : -1.;
 
         Log::info() << std::setprecision(6) << "RESULT grid=" << gridname << (area.empty() ? "" : "[" + area + "]")
-                    << " T=" << T << " legendre_precision=" << precision
+                    << " T=" << T << " num_threads=" << atlas_omp_get_max_threads() << " legendre_precision=" << precision
                     << " matrix_multiply=" << (mm.empty() ? "auto" : mm)
                     << " regional_dirtrans=" << (regional.empty() ? "none" : regional)
                     << " fft=" << (fft.empty() ? "default" : fft) << " fft_precision=" << fft_precision

@@ -12,6 +12,7 @@
 
 #include <cmath>
 
+#include "atlas/parallel/omp/omp.h"
 #include "atlas/runtime/Exception.h"
 #include "atlas/util/Earth.h"
 
@@ -66,6 +67,10 @@ void TransMP::VorDiv::to_UV(const SpectralField<SpValue>& vorticity, const Spect
     };
 
     const double za_r = 1. / util::Earth::radius();
+
+    // (zonal wavenumbers are independent, each writing its own coefficients: shared between threads, dealt out in
+    // turn as the Legendre transforms)
+    atlas_omp_pragma(omp parallel for schedule(static, 1))
     for (int m = 0; m <= Tuv; m++) {
         const double* eps_m = eps + (2 * Tuv - m + 5) * m / 2;  // indexed by n (from n = m)
         auto epsilon        = [eps_m, m](int n) { return n < m ? 0. : eps_m[n]; };
@@ -118,6 +123,8 @@ void TransMP::VorDiv::from_UV(const SpValue Uc[], const SpValue Vc[], const Spec
     };
 
     const double za_r = 1. / util::Earth::radius();
+
+    atlas_omp_pragma(omp parallel for schedule(static, 1))
     for (int m = 0; m <= T; m++) {
         const double* eps_m = eps + (2 * Tuv - m + 5) * m / 2;  // indexed by n (from n = m)
         auto epsilon        = [eps_m, m](int n) { return n < m ? 0. : eps_m[n]; };
@@ -156,6 +163,9 @@ void TransMP::VorDiv::to_UV_adjoint(const SpValue U[], const SpValue V[], const 
     };
 
     const double za_r = 1. / util::Earth::radius();
+
+    // (the sums of a zonal wavenumber are of its own coefficients only)
+    atlas_omp_pragma(omp parallel for schedule(static, 1))
     for (int m = 0; m <= T; m++) {
         const double* eps_m = eps + (2 * Tuv - m + 5) * m / 2;
         auto epsilon        = [eps_m, m](int n) { return n < m ? 0. : eps_m[n]; };

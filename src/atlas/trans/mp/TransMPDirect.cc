@@ -14,11 +14,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <vector>
 
 #include "atlas/array.h"
 #include "atlas/field.h"
 #include "atlas/grid/StructuredGrid.h"
+#include "atlas/parallel/omp/omp.h"
 #include "atlas/runtime/Exception.h"
 #include "atlas/runtime/Trace.h"
 #include "atlas/trans/mp/TransMPDetail.h"
@@ -304,26 +306,39 @@ void TransMP::dirtrans_structured(const IOValue* const gp_fields[], const int nb
     if (direct) {
         ATLAS_TRACE("mean");
         const std::vector<double>& weights = geometry_->gaussian_weights();
+        const std::vector<size_t> offset   = row_offsets(g);  // of each latitude in the grid-point fields
+
+        // the mean of each row, shared between threads; then summed in order, the same whatever their number
+        std::vector<double> row_means(eckit::into_unsigned(nlats));
         for (int jfld = 0; jfld < nb_fields; jfld++) {
-            const IOValue* gp = gp_fields[jfld];
-            double mean       = 0.;
-            for (int jlat = 0; jlat < nlats; jlat++) {
+            const IOValue* field = gp_fields[jfld];
+
+            atlas_omp_parallel_for (int jlat = 0; jlat < nlats; jlat++) {
+                const idx_t nx     = g.nx(jlat);
+                const IOValue* gp  = field + offset[jlat];
                 const double scale =
                     jfld < nb_wind_fields ? 1. / std::cos(g.y(jlat) * util::Constants::degreesToRadians()) : 1.;
+
                 double sum = 0.;
-                for (idx_t jlon = 0, nx = g.nx(jlat); jlon < nx; jlon++) {
-                    sum += static_cast<double>(*gp++);
+                for (idx_t jlon = 0; jlon < nx; jlon++) {
+                    sum += static_cast<double>(gp[jlon]);
                 }
-                mean += weights[jlat < nlats / 2 ? jlat : nlats - 1 - jlat] * scale * sum / double(g.nx(jlat));
+                row_means[jlat] = weights[jlat < nlats / 2 ? jlat : nlats - 1 - jlat] * scale * sum / double(nx);
             }
-            means[jfld] = mean;
+
+            means[jfld] = std::accumulate(row_means.begin(), row_means.end(), 0.);
         }
     }
 
     // Fourier coefficients (zero beyond each latitude's wavenumbers)
     const size_t size = spectra.size() * 2 * eckit::into_unsigned(nlats) * eckit::into_unsigned(truncation_ + 1);
     PooledBuffer<Value> scl_fourier(size);
-    std::fill(scl_fourier.data(), scl_fourier.data() + size, Value(0));
+    {
+        Value* const zero = scl_fourier.data();
+        atlas_omp_parallel_for (size_t i = 0; i < size; i++) {
+            zero[i] = Value(0);
+        }
+    }
 
     fourier_->direct(nb_fields, nb_wind_fields, gp_fields, means, scl_fourier.data(), direction);
     legendre_->direct<Value>(nlats, scl_fourier.data(), spectra, direction);

@@ -15,6 +15,7 @@
 #include <complex>
 
 #include "atlas/linalg/dense.h"
+#include "atlas/parallel/omp/omp.h"
 #include "atlas/runtime/Exception.h"
 #include "atlas/runtime/Log.h"
 #include "atlas/runtime/Trace.h"
@@ -207,6 +208,10 @@ private:
     void direct_as(int nb_fields, int nb_wind_fields, const GpValue* const gp_fields[],
                    const std::vector<double>& means, Acc scl_fourier[], Direction) const;
 
+    // Regular grids: the rows of a field are transformed in blocks of this many latitudes (one FFT plan of all), which
+    // threads share. The same blocks whatever the number of threads, so the plans, and the results, are the same
+    static constexpr int regular_block = 32;
+
     const StructuredGrid grid_;
     const bool regular_;  // the global grid
     const int truncation_;
@@ -362,14 +367,24 @@ void TransMP::Fourier::FFTs<Real>::plan(const StructuredGrid& gs_global, const G
 
     // plans are for any arrays aligned as these (pooled, as those of each transform, which then reuse them)
     const size_t num_complex = eckit::into_unsigned(nlonsMaxGlobal_ / 2 + 1);
-    const size_t howmany     = regular_ ? eckit::into_unsigned(nlats) : 1;
+    const size_t howmany     = regular_ ? eckit::into_unsigned(regular_block) : 1;
     PooledBuffer<std::complex<Real>> in(howmany * num_complex);
     PooledBuffer<Real> out(howmany * eckit::into_unsigned(nlonsMaxGlobal_));
 
     if (regular_) {
-        fft_.plan_inverse_c2r_many(nlats, nlonsMaxGlobal_, in.data(), out.data());
-        if (forward) {
-            fft_.plan_forward_r2c_many(nlats, nlonsMaxGlobal_, out.data(), in.data());
+        // (whole blocks of latitudes, and the last if it is not whole)
+        std::vector<int> blocks;
+        if (nlats >= regular_block) {
+            blocks.push_back(regular_block);
+        }
+        if (nlats % regular_block != 0) {
+            blocks.push_back(int(nlats % regular_block));
+        }
+        for (const int nb : blocks) {
+            fft_.plan_inverse_c2r_many(nb, nlonsMaxGlobal_, in.data(), out.data());
+            if (forward) {
+                fft_.plan_forward_r2c_many(nb, nlonsMaxGlobal_, out.data(), in.data());
+            }
         }
     }
     else {
@@ -391,28 +406,43 @@ void TransMP::Fourier::FFTs<Real>::inverse_regular(const int nb_fields, const Va
     const int nlats = grid_.ny();
     const int nlons = grid_.nxmax();
     ATLAS_TRACE("Inverse Fourier Transform (" + fft_.type() + ", RegularGrid)");
-    // scratch per call (pooled), so concurrent transforms do not share it
-    const int num_complex = (nlonsMaxGlobal_ / 2) + 1;
-    PooledBuffer<std::complex<Real>> in(size_t(nlats) * size_t(num_complex));
-    PooledBuffer<Real> out(size_t(nlats) * size_t(nlonsMaxGlobal_));
-    for (int jfld = 0; jfld < nb_fields; jfld++) {
-        for (int jlat = 0; jlat < nlats; jlat++) {
-            fourier_coefficients(scl_fourier + fourier_index(jfld, 0, jlat, 0, nb_fields, nlats),
-                                 fourier_index(0, 0, 0, 1, nb_fields, nlats), nlonsMaxGlobal_, truncation_,
-                                 in.data() + size_t(jlat) * size_t(num_complex));
-            if (not lon0_.empty()) {
-                rotate(in.data() + size_t(jlat) * size_t(num_complex), std::min(num_complex, truncation_ + 1),
-                       lon0_[0], 1);
-            }
-        }
-        fft_.inverse_c2r_many(nlats, nlonsMaxGlobal_, in.data(), out.data());
 
-        // global longitudes from jlonMin_, wrapping around
-        GpValue* gp = gp_fields[jfld];
-        for (int jlat = 0; jlat < nlats; jlat++) {
-            const Real* row = out.data() + size_t(nlonsMaxGlobal_) * size_t(jlat);
-            for (int jlon = 0, j = jlonMin_[0]; jlon < nlons; jlon++, j++) {
-                *gp++ = static_cast<GpValue>(row[j < nlonsMaxGlobal_ ? j : j - nlonsMaxGlobal_]);
+    const int num_complex = (nlonsMaxGlobal_ / 2) + 1;
+    const int block       = regular_block;
+    const int nblocks     = (nlats + block - 1) / block;
+
+    // Blocks of latitudes of each field are independent, each writing its own grid points: shared between threads,
+    // each with its scratch (per call, and pooled: concurrent transforms do not share it either)
+    atlas_omp_parallel {
+        PooledBuffer<std::complex<Real>> in(size_t(block) * size_t(num_complex));
+        PooledBuffer<Real> out(size_t(block) * size_t(nlonsMaxGlobal_));
+
+        atlas_omp_pragma(omp for collapse(2) schedule(static))
+        for (int jfld = 0; jfld < nb_fields; jfld++) {
+            for (int jblock = 0; jblock < nblocks; jblock++) {
+                const int jlat0 = jblock * block;
+                const int nb    = std::min(block, nlats - jlat0);
+
+                for (int l = 0; l < nb; l++) {
+                    std::complex<Real>* coefficients = in.data() + size_t(l) * size_t(num_complex);
+                    fourier_coefficients(scl_fourier + fourier_index(jfld, 0, jlat0 + l, 0, nb_fields, nlats),
+                                         fourier_index(0, 0, 0, 1, nb_fields, nlats), nlonsMaxGlobal_, truncation_,
+                                         coefficients);
+                    if (not lon0_.empty()) {
+                        rotate(coefficients, std::min(num_complex, truncation_ + 1), lon0_[0], 1);
+                    }
+                }
+
+                fft_.inverse_c2r_many(nb, nlonsMaxGlobal_, in.data(), out.data());
+
+                // global longitudes from jlonMin_, wrapping around
+                GpValue* gp = gp_fields[jfld] + size_t(jlat0) * size_t(nlons);
+                for (int l = 0; l < nb; l++) {
+                    const Real* row = out.data() + size_t(nlonsMaxGlobal_) * size_t(l);
+                    for (int jlon = 0, j = jlonMin_[0]; jlon < nlons; jlon++, j++) {
+                        *gp++ = static_cast<GpValue>(row[j < nlonsMaxGlobal_ ? j : j - nlonsMaxGlobal_]);
+                    }
+                }
             }
         }
     }
@@ -473,46 +503,55 @@ void TransMP::Fourier::FFTs<Real>::inverse_reduced(const int nb_fields, const Va
     const size_t row  = blocks.row;
     const int block   = blocks.nlats;
     const size_t step = fourier_index(0, 0, 0, 1, nb_fields, nlats);  // between consecutive m
-    PooledBuffer<Complex> in(size_t(block) * size_t(nb_fields) * row);  // scratch per call (pooled)
-    PooledBuffer<Real> out(nlonsMaxGlobal_);
 
-    for (int jlat0 = 0; jlat0 < nlats; jlat0 += block) {
-        const int nb = std::min(block, nlats - jlat0);
-        auto row_of  = [&](int l, int jfld) { return in.data() + (size_t(l) * size_t(nb_fields) + size_t(jfld)) * row; };
+    // Blocks of latitudes are independent, each writing its own grid points: shared between threads, each with its
+    // scratch (per call, and pooled), and dealt out in turn, as rows are shorter towards the poles
+    atlas_omp_parallel {
+        PooledBuffer<Complex> in(size_t(block) * size_t(nb_fields) * row);
+        PooledBuffer<Real> out(nlonsMaxGlobal_);
 
-        // gather: per m, the block's latitudes (contiguous) of each field; coefficients beyond a latitude's FFT size
-        // (n / 2 + 1, near the poles) are not used, those up to it beyond the truncation are zero
-        int ncopy_max = 0;
-        for (int l = 0; l < nb; ++l) {
-            ncopy_max = std::max(ncopy_max, std::min(int(nlonsGlobal_[jlat0 + l]) / 2 + 1, truncation_ + 1));
-        }
-        for (int jm = 0; jm < ncopy_max; ++jm) {
-            for (int jfld = 0; jfld < nb_fields; ++jfld) {
-                const Value* f = scl_fourier + fourier_index(jfld, 0, jlat0, 0, nb_fields, nlats) + step * size_t(jm);
-                for (int l = 0; l < nb; ++l) {
-                    row_of(l, jfld)[jm] = {static_cast<Real>(f[2 * l]), static_cast<Real>(f[2 * l + 1])};
+        atlas_omp_pragma(omp for schedule(static, 1))
+        for (int jlat0 = 0; jlat0 < nlats; jlat0 += block) {
+            const int nb = std::min(block, nlats - jlat0);
+            auto row_of  = [&](int l, int jfld) {
+                return in.data() + (size_t(l) * size_t(nb_fields) + size_t(jfld)) * row;
+            };
+
+            // gather: per m, the block's latitudes (contiguous) of each field; coefficients beyond a latitude's FFT
+            // size (n / 2 + 1, near the poles) are not used, those up to it beyond the truncation are zero
+            int ncopy_max = 0;
+            for (int l = 0; l < nb; ++l) {
+                ncopy_max = std::max(ncopy_max, std::min(int(nlonsGlobal_[jlat0 + l]) / 2 + 1, truncation_ + 1));
+            }
+            for (int jm = 0; jm < ncopy_max; ++jm) {
+                for (int jfld = 0; jfld < nb_fields; ++jfld) {
+                    const Value* f =
+                        scl_fourier + fourier_index(jfld, 0, jlat0, 0, nb_fields, nlats) + step * size_t(jm);
+                    for (int l = 0; l < nb; ++l) {
+                        row_of(l, jfld)[jm] = {static_cast<Real>(f[2 * l]), static_cast<Real>(f[2 * l + 1])};
+                    }
                 }
             }
-        }
 
-        for (int l = 0; l < nb; ++l) {
-            const int jlat        = jlat0 + l;
-            const int n           = nlonsGlobal_[jlat];
-            const int num_complex = n / 2 + 1;
-            const int ncopy       = std::min(num_complex, truncation_ + 1);
-            const int nx          = g.nx(jlat);
-            for (int jfld = 0; jfld < nb_fields; ++jfld) {
-                Complex* coeffs = row_of(l, jfld);
-                std::fill(coeffs + ncopy, coeffs + num_complex, Complex{});
-                if (not lon0_.empty()) {
-                    rotate(coeffs, ncopy, lon0_[jlat], 1);
-                }
-                fft_.inverse_c2r(n, coeffs, out.data());
+            for (int l = 0; l < nb; ++l) {
+                const int jlat        = jlat0 + l;
+                const int n           = nlonsGlobal_[jlat];
+                const int num_complex = n / 2 + 1;
+                const int ncopy       = std::min(num_complex, truncation_ + 1);
+                const int nx          = g.nx(jlat);
+                for (int jfld = 0; jfld < nb_fields; ++jfld) {
+                    Complex* coeffs = row_of(l, jfld);
+                    std::fill(coeffs + ncopy, coeffs + num_complex, Complex{});
+                    if (not lon0_.empty()) {
+                        rotate(coeffs, ncopy, lon0_[jlat], 1);
+                    }
+                    fft_.inverse_c2r(n, coeffs, out.data());
 
-                // global longitudes from jlonMin_, wrapping around
-                GpValue* gp = gp_fields[jfld] + offset[jlat];
-                for (int jlon = 0, j = jlonMin_[jlat]; jlon < nx; jlon++, j++) {
-                    gp[jlon] = static_cast<GpValue>(out[j < n ? j : j - n]);
+                    // global longitudes from jlonMin_, wrapping around
+                    GpValue* gp = gp_fields[jfld] + offset[jlat];
+                    for (int jlon = 0, j = jlonMin_[jlat]; jlon < nx; jlon++, j++) {
+                        gp[jlon] = static_cast<GpValue>(out[j < n ? j : j - n]);
+                    }
                 }
             }
         }
@@ -567,21 +606,38 @@ void TransMP::Fourier::FFTs<Real>::direct_as(const int nb_fields, const int nb_w
         const int n           = nlonsMaxGlobal_;
         const int num_complex = n / 2 + 1;
         const int ncopy       = std::min(num_complex, truncation_ + 1);
-        PooledBuffer<Real> in(size_t(nlats) * size_t(n));
-        PooledBuffer<Complex> out(size_t(nlats) * size_t(num_complex));
-        for (int jfld = 0; jfld < nb_fields; jfld++) {
-            const GpValue* gp = gp_fields[jfld];
-            for (int jlat = 0; jlat < nlats; gp += g.nx(jlat), jlat++) {
-                place(in.data() + size_t(n) * size_t(jlat), n, jlat, jfld, gp);
-            }
-            fft_.forward_r2c_many(nlats, n, in.data(), out.data());
-            for (int jlat = 0; jlat < nlats && not lon0_.empty(); jlat++) {
-                rotate(out.data() + size_t(num_complex) * size_t(jlat), ncopy, lon0_[0], -1);
-            }
-            for (int jm = 0; jm < ncopy; jm++) {
-                for (int jlat = 0; jlat < nlats; jlat++) {
-                    store(scl_fourier + fourier_index(jfld, 0, jlat, jm, nb_fields, nlats),
-                          out[size_t(num_complex) * size_t(jlat) + size_t(jm)], jm, n);
+        const size_t nx       = eckit::into_unsigned(g.nx(0));
+        const int block       = regular_block;
+        const int nblocks     = (nlats + block - 1) / block;
+
+        // (blocks of latitudes of each field shared between threads, as the inverse transform)
+        atlas_omp_parallel {
+            PooledBuffer<Real> in(size_t(block) * size_t(n));
+            PooledBuffer<Complex> out(size_t(block) * size_t(num_complex));
+
+            atlas_omp_pragma(omp for collapse(2) schedule(static))
+            for (int jfld = 0; jfld < nb_fields; jfld++) {
+                for (int jblock = 0; jblock < nblocks; jblock++) {
+                    const int jlat0 = jblock * block;
+                    const int nb    = std::min(block, nlats - jlat0);
+
+                    for (int l = 0; l < nb; l++) {
+                        place(in.data() + size_t(n) * size_t(l), n, jlat0 + l, jfld,
+                              gp_fields[jfld] + size_t(jlat0 + l) * nx);
+                    }
+
+                    fft_.forward_r2c_many(nb, n, in.data(), out.data());
+
+                    for (int l = 0; l < nb; l++) {
+                        Complex* coefficients = out.data() + size_t(num_complex) * size_t(l);
+                        if (not lon0_.empty()) {
+                            rotate(coefficients, ncopy, lon0_[0], -1);
+                        }
+                        for (int jm = 0; jm < ncopy; jm++) {
+                            store(scl_fourier + fourier_index(jfld, 0, jlat0 + l, jm, nb_fields, nlats),
+                                  coefficients[jm], jm, n);
+                        }
+                    }
                 }
             }
         }
@@ -594,35 +650,42 @@ void TransMP::Fourier::FFTs<Real>::direct_as(const int nb_fields, const int nb_w
     const size_t row  = blocks.row;
     const int block   = blocks.nlats;
     const size_t step = fourier_index(0, 0, 0, 1, nb_fields, nlats);  // between consecutive m
-    PooledBuffer<Complex> out(size_t(block) * size_t(nb_fields) * row);  // scratch per call (pooled)
-    PooledBuffer<Real> in(nlonsMaxGlobal_);
 
-    for (int jlat0 = 0; jlat0 < nlats; jlat0 += block) {
-        const int nb = std::min(block, nlats - jlat0);
-        auto row_of  = [&](int l, int jfld) { return out.data() + (size_t(l) * size_t(nb_fields) + size_t(jfld)) * row; };
+    // (blocks of latitudes shared between threads, as the inverse transform)
+    atlas_omp_parallel {
+        PooledBuffer<Complex> out(size_t(block) * size_t(nb_fields) * row);
+        PooledBuffer<Real> in(nlonsMaxGlobal_);
 
-        int ncopy_max = 0;
-        for (int l = 0; l < nb; ++l) {
-            const int jlat = jlat0 + l;
-            const int n    = nlonsGlobal_[jlat];
-            ncopy_max      = std::max(ncopy_max, std::min(n / 2 + 1, truncation_ + 1));
-            for (int jfld = 0; jfld < nb_fields; ++jfld) {
-                place(in.data(), n, jlat, jfld, gp_fields[jfld] + offset[jlat]);
-                fft_.forward_r2c(n, in.data(), row_of(l, jfld));
-                if (not lon0_.empty()) {
-                    rotate(row_of(l, jfld), std::min(n / 2 + 1, truncation_ + 1), lon0_[jlat], -1);
+        atlas_omp_pragma(omp for schedule(static, 1))
+        for (int jlat0 = 0; jlat0 < nlats; jlat0 += block) {
+            const int nb = std::min(block, nlats - jlat0);
+            auto row_of  = [&](int l, int jfld) {
+                return out.data() + (size_t(l) * size_t(nb_fields) + size_t(jfld)) * row;
+            };
+
+            int ncopy_max = 0;
+            for (int l = 0; l < nb; ++l) {
+                const int jlat = jlat0 + l;
+                const int n    = nlonsGlobal_[jlat];
+                ncopy_max      = std::max(ncopy_max, std::min(n / 2 + 1, truncation_ + 1));
+                for (int jfld = 0; jfld < nb_fields; ++jfld) {
+                    place(in.data(), n, jlat, jfld, gp_fields[jfld] + offset[jlat]);
+                    fft_.forward_r2c(n, in.data(), row_of(l, jfld));
+                    if (not lon0_.empty()) {
+                        rotate(row_of(l, jfld), std::min(n / 2 + 1, truncation_ + 1), lon0_[jlat], -1);
+                    }
                 }
             }
-        }
 
-        // scatter: per m, the block's latitudes (contiguous) of each field
-        for (int jm = 0; jm < ncopy_max; ++jm) {
-            for (int jfld = 0; jfld < nb_fields; ++jfld) {
-                Acc* f = scl_fourier + fourier_index(jfld, 0, jlat0, 0, nb_fields, nlats) + step * size_t(jm);
-                for (int l = 0; l < nb; ++l) {
-                    const int n = nlonsGlobal_[jlat0 + l];
-                    if (jm < std::min(n / 2 + 1, truncation_ + 1)) {
-                        store(f + 2 * l, row_of(l, jfld)[jm], jm, n);
+            // scatter: per m, the block's latitudes (contiguous) of each field
+            for (int jm = 0; jm < ncopy_max; ++jm) {
+                for (int jfld = 0; jfld < nb_fields; ++jfld) {
+                    Acc* f = scl_fourier + fourier_index(jfld, 0, jlat0, 0, nb_fields, nlats) + step * size_t(jm);
+                    for (int l = 0; l < nb; ++l) {
+                        const int n = nlonsGlobal_[jlat0 + l];
+                        if (jm < std::min(n / 2 + 1, truncation_ + 1)) {
+                            store(f + 2 * l, row_of(l, jfld)[jm], jm, n);
+                        }
                     }
                 }
             }

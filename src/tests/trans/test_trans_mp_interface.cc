@@ -22,6 +22,7 @@
 #include "atlas/field.h"
 #include "atlas/grid.h"
 #include "atlas/option.h"
+#include "atlas/parallel/omp/omp.h"
 #include "atlas/trans/Trans.h"
 #include "atlas/trans/mp/TransMP.h"
 
@@ -217,6 +218,62 @@ CASE("not implemented: gradients, adjoints of Fields") {
 }
 
 //-----------------------------------------------------------------------------
+
+CASE("threads of OpenMP: the same results whatever their number") {
+    // (one thread in builds without OpenMP)
+    const int threads = atlas_omp_get_max_threads();
+
+    const std::vector<std::string> gridnames{"O32", "F32", "F48", "H8"};
+    for (const std::string& gridname : gridnames) {
+        const std::vector<std::string> precisions{"fp64", "fp32"};
+        for (const std::string& precision : precisions) {
+            const Trans trans(Grid(gridname), T, mp(precision));
+            const bool gaussian = gridname != "H8";
+
+            // scalars (few: the kernels; many: BLAS) and winds, inverse and direct
+            auto results = [&](int nb_threads) {
+                atlas_omp_set_num_threads(nb_threads);
+
+                std::vector<std::vector<double>> r;
+                const std::vector<int> nb_fields_list{1, 9};
+                for (const int nb_fields : nb_fields_list) {
+                    r.push_back(invtrans(trans, random_spectra(T, nb_fields), nb_fields));
+                    if (gaussian) {
+                        r.push_back(dirtrans(trans, r.back(), nb_fields));
+                    }
+                }
+
+                r.push_back(invtrans_winds(trans, random_spectra(T, 2, 2, true), random_spectra(T, 2, 3, true), 2));
+                if (gaussian) {
+                    const auto vordiv = dirtrans_winds(trans, r.back(), 2);
+                    r.push_back(vordiv.first);
+                    r.push_back(vordiv.second);
+                }
+                return r;
+            };
+
+            const auto one = results(1);
+            EXPECT(results(2) == one);
+            EXPECT(results(3) == one);
+            EXPECT(results(8) == one);
+        }
+    }
+
+    // unstructured grids: points shared between threads
+    {
+        const Grid points = UnstructuredGrid(std::vector<PointXY>{{0., 0.}, {90., 45.}, {180., -30.}, {270., 80.}});
+        const Trans trans(points, T, mp());
+        const auto sp = random_spectra(T, 2);
+
+        atlas_omp_set_num_threads(1);
+        const auto one = invtrans(trans, sp, 2);
+
+        atlas_omp_set_num_threads(3);
+        EXPECT(invtrans(trans, sp, 2) == one);
+    }
+
+    atlas_omp_set_num_threads(threads);
+}
 
 CASE("no fields: nothing to transform") {
     const Trans trans(Grid("O16"), T, mp());
