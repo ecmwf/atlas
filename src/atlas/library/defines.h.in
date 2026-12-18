@@ -27,6 +27,7 @@
 #define ATLAS_HAVE_EIGEN                     @atlas_HAVE_EIGEN@
 #define ATLAS_HAVE_FFTW                      @atlas_HAVE_FFTW@
 #define ATLAS_HAVE_FFTW_THREADS              @atlas_HAVE_FFTW_THREADS@
+#define ATLAS_FFTW_IS_VENDOR                 @atlas_FFTW_IS_VENDOR@
 #define ATLAS_HAVE_FFTW_SINGLE               @atlas_HAVE_FFTW_SINGLE@
 #define ATLAS_HAVE_FFTW_SINGLE_THREADS       @atlas_HAVE_FFTW_SINGLE_THREADS@
 #define ATLAS_HAVE_MKL_FFT                   @atlas_HAVE_MKL_FFT@

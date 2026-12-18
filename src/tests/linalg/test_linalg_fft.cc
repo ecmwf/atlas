@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "atlas/library.h"
@@ -31,6 +32,7 @@ namespace atlas {
 namespace test {
 
 using linalg::FFT;
+using linalg::FFTW;
 using linalg::FFTWMeasure;
 namespace fft = linalg::fft;
 
@@ -133,39 +135,46 @@ constexpr double rounding = std::is_same<Real, float>::value ? 1.e-4 : 1.e-12;
 template <typename Real>
 struct Series {
     explicit Series(size_t howmany, size_t pad = 0, size_t offset = 0):
-        howmany(howmany),
+        Series(howmany, pad, offset, offset) {}
+
+    // (each array starting at its own offset)
+    Series(size_t howmany, size_t pad, size_t offset, size_t offset_complex):
+        count(howmany),
         dist_real(n + pad),
         dist_complex(nc + pad),
         offset(offset),
+        offset_complex(offset_complex),
         real_(howmany * dist_real + offset, 0.),
-        complex_(2 * howmany * dist_complex + offset, 0.) {}
+        complex_(2 * howmany * dist_complex + offset_complex, 0.) {}
 
     Real* real() { return real_.data() + offset; }
-    std::complex<Real>* complex() { return reinterpret_cast<std::complex<Real>*>(complex_.data() + offset); }
+    std::complex<Real>* complex() { return reinterpret_cast<std::complex<Real>*>(complex_.data() + offset_complex); }
 
-    // The coefficients of series j: (j + 1) (1 + i) / (k + 1), real for the mean and the shortest wave
+    // The coefficients of series j: (j + 1) (1 + i) (nc - k) / nc, real for the mean and the shortest wave
+    // (no division by a varying number: vectorised, it can divide by zero in lanes not used, which traps in tests)
     void set_coefficients() {
-        for (size_t j = 0; j < howmany; ++j) {
+        for (size_t j = 0; j < count; ++j) {
             for (size_t k = 0; k < nc; ++k) {
-                const Real c                    = Real(j + 1) / Real(k + 1);
+                const Real c                    = Real(j + 1) * Real(nc - k) / Real(nc);
                 complex()[j * dist_complex + k] = {c, k == 0 || k == n / 2 ? Real(0) : c};
             }
         }
     }
 
-    // The values of series j: (j + 1) / (i + 1)
+    // The values of series j: (j + 1) (n - i) / n
     void set_values() {
-        for (size_t j = 0; j < howmany; ++j) {
+        for (size_t j = 0; j < count; ++j) {
             for (size_t i = 0; i < n; ++i) {
-                real()[j * dist_real + i] = Real(j + 1) / Real(i + 1);
+                real()[j * dist_real + i] = Real(j + 1) * Real(n - i) / Real(n);
             }
         }
     }
 
-    const size_t howmany;
+    const size_t count;  // of series
     const size_t dist_real;
     const size_t dist_complex;
     const size_t offset;
+    const size_t offset_complex;
     std::vector<Real> real_;
     std::vector<Real> complex_;
 };
@@ -192,9 +201,9 @@ std::complex<double> coefficient(const double* x, size_t k) {
 // If the values of the series are those of their coefficients, and the other way around
 template <typename Real>
 bool values_as_defined(Series<Real>& s) {
-    Series<double> expected(s.howmany, s.dist_real - n);
+    Series<double> expected(s.count, s.dist_real - n);
     expected.set_coefficients();
-    for (size_t j = 0; j < s.howmany; ++j) {
+    for (size_t j = 0; j < s.count; ++j) {
         for (size_t i = 0; i < n; ++i) {
             if (std::abs(double(s.real()[j * s.dist_real + i]) - value(expected.complex() + j * s.dist_complex, i)) > rounding<Real>) {
                 return false;
@@ -206,9 +215,9 @@ bool values_as_defined(Series<Real>& s) {
 
 template <typename Real>
 bool coefficients_as_defined(Series<Real>& s) {
-    Series<double> expected(s.howmany);
+    Series<double> expected(s.count);
     expected.set_values();
-    for (size_t j = 0; j < s.howmany; ++j) {
+    for (size_t j = 0; j < s.count; ++j) {
         for (size_t k = 0; k < nc; ++k) {
             if (std::abs(std::complex<double>(s.complex()[j * s.dist_complex + k]) - coefficient(expected.real() + j * n, k)) > rounding<Real>) {
                 return false;
@@ -257,7 +266,7 @@ CASE("c2r: many series at once") {
     every_backend([&](FFT& backend, auto real) {
         Series<decltype(real)> s(3);
         s.set_coefficients();
-        backend.inverse_c2r_many(s.howmany, n, s.complex(), s.real());
+        backend.inverse_c2r_many(s.count, n, s.complex(), s.real());
         EXPECT(values_as_defined(s));
     });
 }
@@ -266,7 +275,7 @@ CASE("r2c: many series at once") {
     every_backend([&](FFT& backend, auto real) {
         Series<decltype(real)> s(3);
         s.set_values();
-        backend.forward_r2c_many(s.howmany, n, s.real(), s.complex());
+        backend.forward_r2c_many(s.count, n, s.real(), s.complex());
         EXPECT(coefficients_as_defined(s));
     });
 }
@@ -275,7 +284,7 @@ CASE("c2r: many series apart from each other") {
     every_backend([&](FFT& backend, auto real) {
         Series<decltype(real)> s(3, 5);
         s.set_coefficients();
-        backend.inverse_c2r_many(s.howmany, nc, n, s.dist_complex, s.dist_real, s.complex(), s.real());
+        backend.inverse_c2r_many(s.count, nc, n, s.dist_complex, s.dist_real, s.complex(), s.real());
         EXPECT(values_as_defined(s));
     });
 }
@@ -292,6 +301,23 @@ CASE("arrays aligned or not (FFTW plans are of an alignment)") {
     });
 }
 
+CASE("arrays each aligned its own way: a plan of one alignment is not used for another") {
+    // (the same backend, so the same plans, for every pair of alignments in turn)
+    every_backend([&](FFT& backend, auto real) {
+        const std::vector<std::pair<size_t, size_t>> offsets{{0, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 2}, {3, 0}};
+        for (const auto& offset : offsets) {
+            Series<decltype(real)> s(1, 0, offset.first, offset.second);
+            s.set_coefficients();
+            backend.inverse_c2r(n, s.complex(), s.real());
+            EXPECT(values_as_defined(s));
+
+            s.set_values();
+            backend.forward_r2c(n, s.real(), s.complex());
+            EXPECT(coefficients_as_defined(s));
+        }
+    });
+}
+
 CASE("planning ahead: the arrays are left as they are, and the transforms are the same") {
     every_backend([&](FFT& backend, auto real) {
         Series<decltype(real)> s(3);
@@ -300,11 +326,11 @@ CASE("planning ahead: the arrays are left as they are, and the transforms are th
 
         backend.plan_inverse_c2r(n, s.complex(), s.real());
         backend.plan_forward_r2c(n, s.real(), s.complex());
-        backend.plan_inverse_c2r_many(s.howmany, n, s.complex(), s.real());
-        backend.plan_forward_r2c_many(s.howmany, n, s.real(), s.complex());
+        backend.plan_inverse_c2r_many(s.count, n, s.complex(), s.real());
+        backend.plan_forward_r2c_many(s.count, n, s.real(), s.complex());
         EXPECT(s.complex_ == coefficients);
 
-        backend.inverse_c2r_many(s.howmany, n, s.complex(), s.real());
+        backend.inverse_c2r_many(s.count, n, s.complex(), s.real());
         EXPECT(values_as_defined(s));
     });
 }
@@ -335,18 +361,42 @@ CASE("backends without wisdom: none given, none taken") {
 
 namespace {
 
-// 4 plans: each transform of one series, and of 3 at once
+// 4 plans: each transform of one series, and of 3 at once (always of the same arrays: plans are of their alignment)
 template <typename Real = double>
 void transform(FFT& backend) {
-    Series<Real> s(3);
+    static Series<Real> s(3);
     s.set_coefficients();
     backend.inverse_c2r(n, s.complex(), s.real());
     backend.forward_r2c(n, s.real(), s.complex());
-    backend.inverse_c2r_many(s.howmany, n, s.complex(), s.real());
-    backend.forward_r2c_many(s.howmany, n, s.real(), s.complex());
+    backend.inverse_c2r_many(s.count, n, s.complex(), s.real());
+    backend.forward_r2c_many(s.count, n, s.real(), s.complex());
 }
 
 }  // namespace
+
+CASE("fftw-estimate: plans are estimated, once for the process") {
+    if (not fft::available("fftw-estimate")) {
+        return;
+    }
+    FFTW::forget();
+    const auto before = FFTW::planned();
+
+    transform(*fft::create("fftw-estimate"));
+    EXPECT(FFTW::planned().estimated == before.estimated + 4);
+
+    transform(*fft::create("fftw-estimate"));
+    EXPECT(FFTW::planned().estimated == before.estimated + 4);
+    EXPECT(FFTW::planned().measured == before.measured);
+}
+
+CASE("FFTW: transforms in place are not supported") {
+    if (not fft::available("fftw-estimate")) {
+        return;
+    }
+    Series<double> s(1);
+    auto* in_place = reinterpret_cast<std::complex<double>*>(s.real());
+    EXPECT_THROWS(fft::create("fftw-estimate")->inverse_c2r(n, in_place, s.real()));
+}
 
 CASE("fftw-measure without wisdom: plans are measured, once for the process") {
     if (not measured_plans()) {

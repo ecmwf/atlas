@@ -10,6 +10,7 @@
 
 #include "MKL.h"
 
+#include "atlas/linalg/fft/VendorTraps.h"
 #include "atlas/library/defines.h"
 
 // Without MKL's FFTs: not a backend of the build (see fft/Backend.cc), so not constructed
@@ -129,6 +130,7 @@ void MKL::do_plan_inverse_c2r_many(size_t howmany, size_t /*size_in*/, size_t si
 
 void MKL::do_inverse_c2r(size_t size_out, std::complex<double>* in, double* out) const {
     ATLAS_TRACE("MKL::inverse_c2r");
+    const fft::VendorTraps untrapped;
     check(DftiComputeBackward(descriptors_->get(inverse(1, size_out, size_out / 2 + 1, size_out)), in, out),
           "DftiComputeBackward");
 }
@@ -136,6 +138,7 @@ void MKL::do_inverse_c2r(size_t size_out, std::complex<double>* in, double* out)
 void MKL::do_inverse_c2r_many(size_t howmany, size_t /*size_in*/, size_t size_out, size_t dist_in, size_t dist_out,
                               std::complex<double>* in, double* out) const {
     ATLAS_TRACE("MKL::inverse_c2r");
+    const fft::VendorTraps untrapped;
     check(DftiComputeBackward(descriptors_->get(inverse(howmany, size_out, dist_in, dist_out)), in, out),
           "DftiComputeBackward");
 }
@@ -151,6 +154,7 @@ void MKL::do_plan_forward_r2c_many(size_t howmany, size_t size_in, size_t /*size
 
 void MKL::do_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const {
     ATLAS_TRACE("MKL::forward_r2c");
+    const fft::VendorTraps untrapped;
     check(DftiComputeForward(descriptors_->get(forward(1, size_in, size_in, size_in / 2 + 1)), in, out),
           "DftiComputeForward");
 }
@@ -158,6 +162,7 @@ void MKL::do_forward_r2c(size_t size_in, double* in, std::complex<double>* out) 
 void MKL::do_forward_r2c_many(size_t howmany, size_t size_in, size_t /*size_out*/, size_t dist_in, size_t dist_out,
                               double* in, std::complex<double>* out) const {
     ATLAS_TRACE("MKL::forward_r2c");
+    const fft::VendorTraps untrapped;
     check(DftiComputeForward(descriptors_->get(forward(howmany, size_in, dist_in, dist_out)), in, out),
           "DftiComputeForward");
 }
@@ -170,6 +175,7 @@ void MKL::do_plan_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_
 void MKL::do_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out,
                               std::complex<float>* in, float* out) const {
     ATLAS_TRACE("MKL::inverse_c2r");
+    const fft::VendorTraps untrapped;
     check(DftiComputeBackward(descriptors_->get(inverse(howmany, size_out, dist_in, dist_out, true)), in, out),
           "DftiComputeBackward");
 }
@@ -182,6 +188,7 @@ void MKL::do_plan_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_i
 void MKL::do_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in,
                               std::complex<float>* out) const {
     ATLAS_TRACE("MKL::forward_r2c");
+    const fft::VendorTraps untrapped;
     check(DftiComputeForward(descriptors_->get(forward(howmany, size_in, dist_in, dist_out, true)), in, out),
           "DftiComputeForward");
 }

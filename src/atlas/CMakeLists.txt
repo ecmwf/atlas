@@ -757,13 +757,14 @@ linalg/fft/Backend.h
 linalg/fft/Backend.cc
 linalg/fft/FFT.h
 linalg/fft/FFTW.cc
-linalg/fft/FFTWFunctions.h
 linalg/fft/FFTWMeasure.h
 linalg/fft/FFTWMeasure.cc
-linalg/fft/FFTWPlanner.h
+linalg/fft/FFTWPlans.h
+linalg/fft/FFTWPlans.cc
 linalg/fft/MKL.h
 linalg/fft/MKL.cc
 linalg/fft/pocketfft.cc
+linalg/fft/VendorTraps.h
 )
 
 

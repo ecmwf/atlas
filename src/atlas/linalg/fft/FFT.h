@@ -145,7 +145,19 @@ protected:
     virtual void do_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in, std::complex<float>* out) const;
 };
 
-/// "fftw-estimate": FFTW (or a vendor library's FFTW interface, as the build found) with estimated plans (FFTW_ESTIMATE)
+namespace fftw {
+enum class Planning;
+struct BackendPlans;
+}  // namespace fftw
+
+/// "fftw-estimate": FFTW (or the FFTW interface of a vendor library, as the build found) with estimated plans
+/// (FFTW_ESTIMATE), made in no time to speak of.
+///
+/// The process keeps the plans made, for whichever FFTW comes to need them (see fft/FFTWPlans.h): a client setting up
+/// a transform for each field plans for the first only. Transforms are out of place, and c2r overwrites its input.
+///
+/// Only in builds with FFTW (ATLAS_HAVE_FFTW), where fft::create makes it; in single precision (fp32), with libfftw3f
+/// as well.
 class FFTW : public FFT {
 public:
     static const std::string& static_type() {
@@ -154,7 +166,21 @@ public:
     }
     const std::string& type() const override { return static_type(); }
     FFTW();
-    virtual ~FFTW();
+    ~FFTW() override;
+
+    /// How many plans the process has made, and how
+    struct Planned {
+        size_t estimated;
+        size_t from_wisdom;
+        size_t measured;
+    };
+    static Planned planned();
+
+    /// The process as it started: no plans kept, no wisdom (to test planning; plans in use remain valid)
+    static void forget();
+
+protected:
+    explicit FFTW(fftw::Planning);
 
 private:
     void do_plan_inverse_c2r_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out, std::complex<double>* in, double* out) const override;
@@ -171,9 +197,7 @@ private:
     void do_plan_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in, std::complex<float>* out) const override;
     void do_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in, std::complex<float>* out) const override;
 
-private:
-    struct FFTW_Plans;
-    mutable FFTW_Plans* plans_;
+    const std::unique_ptr<fftw::BackendPlans> plans_;
 };
 
 class pocketfft : public FFT {
