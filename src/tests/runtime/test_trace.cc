@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <thread>
+#include <vector>
 
 #include "atlas/parallel/omp/omp.h"
 #include "atlas/runtime/Trace.h"
@@ -66,6 +67,25 @@ CASE("test trace OpenMP") {
                 EXPECT(trace.elapsed() != 0.);
             }
         }
+    }
+}
+
+CASE("test trace from threads not of OpenMP") {
+    // (traces are of the main thread only: others must leave the shared call stack and timings alone)
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 4; ++i) {
+        threads.emplace_back([] {
+            for (int j = 0; j < 10000; ++j) {
+                ATLAS_TRACE("thread");
+                ATLAS_TRACE_SCOPE("nested") {}
+            }
+        });
+    }
+    for (int j = 0; j < 10000; ++j) {
+        ATLAS_TRACE("main");
+    }
+    for (auto& thread : threads) {
+        thread.join();
     }
 }
 

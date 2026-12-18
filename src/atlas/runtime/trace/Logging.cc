@@ -10,8 +10,9 @@
 
 #include "Logging.h"
 
-#include <iostream>
 #include <exception>
+#include <iostream>
+#include <thread>
 
 #include "eckit/log/Channel.h"
 
@@ -26,8 +27,15 @@ namespace trace {
 
 //-----------------------------------------------------------------------------------------------------------
 
+namespace {
+// (the thread loading the library)
+const std::thread::id main_thread = std::this_thread::get_id();
+}  // namespace
+
+// Traces are of the main thread only: their call stack and timings are shared, and not protected. Outside OpenMP's
+// parallel regions every thread is its thread 0, so threads not of OpenMP are told apart as well
 bool Control::enabled() {
-    return atlas_omp_get_thread_num() == 0;
+    return atlas_omp_get_thread_num() == 0 && std::this_thread::get_id() == main_thread;
 }
 
 class LoggingState {
