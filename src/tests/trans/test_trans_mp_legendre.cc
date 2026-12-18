@@ -442,8 +442,8 @@ CASE("LegendreOnTheFly: tiles as columns (transposed), fp64 and fp32, every inst
 
 // products with tables (random polynomials): every instruction set as the scalar implementation, any rows (in
 // passes of the kernels' rows, the remainder of any size), numbers of polynomials and latitudes not multiples of the
-// vectors, fp64, fp32 and fp32 polynomials with fp64 sums (direct)
-template <typename Value, typename Acc>
+// vectors, fp64 and fp32
+template <typename Value>
 double table_products_difference(InstructionSet isa, int m, size_t k, int n) {
     std::mt19937 gen(unsigned(m * 1000 + int(k)));
     std::uniform_real_distribution<double> dist(-1., 1.);
@@ -461,7 +461,7 @@ double table_products_difference(InstructionSet isa, int m, size_t k, int n) {
             worst = std::max(worst, std::abs(double(c[i]) - double(ref[i])) / scale);
         }
     };
-    if constexpr (std::is_same_v<Value, Acc>) {  // inverse: C (m x n) = A (m x k) B
+    {  // inverse: C (m x n) = A (m x k) B
         const auto A = random(size_t(m) * k, Value(0));
         std::vector<Value> C(size_t(m) * size_t(n)), R(C.size()), work(size_t(m) * k);
         trans::mp::legendre_product(isa, A.data(), B.data(), C.data(), m, k, n, work.data());
@@ -469,8 +469,8 @@ double table_products_difference(InstructionSet isa, int m, size_t k, int n) {
         compare(C, R, double(k));
     }
     {  // direct: C (m x k) = A (m x n) B^T
-        const auto A = random(size_t(m) * size_t(n), Acc(0));
-        std::vector<Acc> C(size_t(m) * k), R(C.size()), work(size_t(m) * k);
+        const auto A = random(size_t(m) * size_t(n), Value(0));
+        std::vector<Value> C(size_t(m) * k), R(C.size()), work(size_t(m) * k);
         trans::mp::legendre_product_transposed(isa, A.data(), B.data(), C.data(), m, k, n, work.data());
         trans::mp::legendre_product_transposed(InstructionSet::scalar, A.data(), B.data(), R.data(), m, k, n,
                                                work.data());
@@ -484,23 +484,19 @@ CASE("Legendre products with tables: every instruction set as the scalar impleme
         const auto isa = trans::mp::instruction_set(simd);
         double fp64    = 0.;
         double fp32    = 0.;
-        double mixed   = 0.;
         const std::vector<int> ms{1, 2, 3, 5, 8, 9, 16, 19};
         const std::vector<std::pair<size_t, int>> sizes{{1, 1}, {37, 23}, {128, 64}, {255, 130}};
         for (int m : ms) {
             for (const auto& size : sizes) {
                 const size_t k = size.first;
                 const int n    = size.second;
-                fp64  = std::max(fp64, table_products_difference<double, double>(isa, m, k, n));
-                fp32  = std::max(fp32, table_products_difference<float, float>(isa, m, k, n));
-                mixed = std::max(mixed, table_products_difference<float, double>(isa, m, k, n));
+                fp64           = std::max(fp64, table_products_difference<double>(isa, m, k, n));
+                fp32           = std::max(fp32, table_products_difference<float>(isa, m, k, n));
             }
         }
-        Log::info() << simd << ": max relative difference " << fp64 << " (fp64), " << fp32 << " (fp32), " << mixed
-                    << " (fp32 polynomials, fp64 sums)" << std::endl;
-        EXPECT(fp64 < 1.e-15);   // the sums' order (4e-17)
-        EXPECT(fp32 < 1.e-6);    // (2e-8)
-        EXPECT(mixed < 1.e-15);  // (fp64 sums: 0)
+        Log::info() << simd << ": max relative difference " << fp64 << " (fp64), " << fp32 << " (fp32)" << std::endl;
+        EXPECT(fp64 < 1.e-15);  // the sums' order (4e-17)
+        EXPECT(fp32 < 1.e-6);   // (2e-8)
     }
 }
 

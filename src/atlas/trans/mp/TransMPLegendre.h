@@ -66,10 +66,9 @@ public:
     template <typename Value, typename SpValue>
     void inverse(int nlats, const std::vector<detail::SpectralField<SpValue>>& spectra, Value scl_fourier[]) const;
 
-    /// Direct Legendre transform (Gaussian quadrature), or the adjoint of the inverse: with polynomials in the working
-    /// precision Value, accumulated in Acc
-    template <typename Value, typename Acc, typename SpValue>
-    void direct(int nlats, const Acc scl_fourier[], const std::vector<detail::SpectralOutput<SpValue>>& spectra,
+    /// Direct Legendre transform (Gaussian quadrature), or the adjoint of the inverse, in the working precision Value
+    template <typename Value, typename SpValue>
+    void direct(int nlats, const Value scl_fourier[], const std::vector<detail::SpectralOutput<SpValue>>& spectra,
                 Direction) const;
 
     /// Polynomials of a zonal wavenumber at one of their latitudes, as the tables: symmetric and antisymmetric, each

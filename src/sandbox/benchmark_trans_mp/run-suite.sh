@@ -100,13 +100,13 @@ suite() {
                 fi
                 # all numbers of fields in one run, sharing the setup (and the reference)
                 base="$base --fields-list=$(list fields $name) --vordiv-list=$(list vordiv $name) --niter=$niter"
-                cfgs+=("--precision=fp64 $base")
+                cfgs+=("--legendre_precision=fp64 $base")
                 if [[ $name == matrix ]]; then
                     for mm in ${MATRIX_MULTIPLY:-}; do
-                        cfgs+=("--precision=fp64 --matrix_multiply=$mm --reference=none $base")
+                        cfgs+=("--legendre_precision=fp64 --matrix_multiply=$mm --reference=none $base")
                     done
                 fi
-                cfgs+=("--precision=fp32 --reference=none $base")
+                cfgs+=("--legendre_precision=fp32 --reference=none $base")
                 ;;
             options)
                 local p area
@@ -115,13 +115,13 @@ suite() {
                     base="$area --fields-list=1,2,4,8,16 --vordiv-list=1,2,4,8 --niter=$niter"
                     for p in fp64 fp32; do
                         if [[ $p == fp64 ]]; then
-                            cfgs+=("--precision=fp64 $base")
+                            cfgs+=("--legendre_precision=fp64 $base")
                         else
-                            cfgs+=("--precision=fp32 --reference=none $base")
+                            cfgs+=("--legendre_precision=fp32 --reference=none $base")
                         fi
-                        cfgs+=("--precision=$p --matrix_multiply=builtin-kernel --reference=none $base")
-                        cfgs+=("--precision=$p --matrix_multiply=blas --reference=none $base")
-                        cfgs+=("--precision=$p --polar_cutoff=off --reference=none $base")
+                        cfgs+=("--legendre_precision=$p --matrix_multiply=builtin-kernel --reference=none $base")
+                        cfgs+=("--legendre_precision=$p --matrix_multiply=blas --reference=none $base")
+                        cfgs+=("--legendre_precision=$p --polar_cutoff=off --reference=none $base")
                     done
                 done
                 ;;
@@ -129,7 +129,7 @@ suite() {
                 [[ $T == 1279 && ($grid == O1280 || $grid == F900) ]] || continue
                 local p
                 for p in fp64 fp32; do
-                    base="--precision=$p --fields-list=1,8 --niter=$niter"
+                    base="--legendre_precision=$p --fields-list=1,8 --niter=$niter"
                     cfgs+=("$base")
                     cfgs+=("$base --polar_cutoff=off --reference=none")
                     cfgs+=("$base --layout=separate")

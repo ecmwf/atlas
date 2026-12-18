@@ -25,7 +25,7 @@ for part in sorted(os.listdir(root)):
         for r in csv.DictReader(open(os.path.join(d, "results.tsv")), delimiter="\t"):
             if r["grid"] == "grid":
                 continue
-            k = (part, r["grid"], r["T"], r["precision"], r["matrix_multiply"], r["polar_cutoff"], r["layout"],
+            k = (part, r["grid"], r["T"], r["legendre_precision"], r["matrix_multiply"], r["polar_cutoff"], r["layout"],
                  int(r["fields"]), int(r["vordiv"]))
             mp[k] = min(float(r["invtrans_min_s"]), mp.get(k, 1e30))
             if float(r["reference_min_s"]) > 0:

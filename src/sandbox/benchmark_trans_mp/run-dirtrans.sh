@@ -4,7 +4,7 @@
 #
 # usage: run-dirtrans.sh <build-dir> <output-dir>
 #
-#   global   per grid: fp64, fp32 (fp64 accumulation), fp32 (working accumulation); scalars 1, 2, 4, 8, 16, wind
+#   global   per grid: fp64, fp32; scalars 1, 2, 4, 8, 16, wind
 #            pairs 1, 2, 4, 8: one call for all fields against one call per field, and against invtrans
 #   europe   T1279 to O1280 cropped to Europe (75/-25/30/45), fp64 and fp32: fill (as global), least_squares (100
 #            and 400 iterations: scalars 1, 4, wind pairs 1); accuracy: the area through the inverse transform
@@ -65,13 +65,13 @@ for suite in ${SUITES:-global europe}; do
         base="--grid=$grid --truncation=$T --niter=$niter"
         case $suite in
             global)
-                for p in "--precision=fp64" "--precision=fp32" "--precision=fp32 --dirtrans_accumulation=working"; do
+                for p in "--legendre_precision=fp64" "--legendre_precision=fp32"; do
                     run $base $p --fields-list=1,2,4,8,16 --vordiv-list=1,2,4,8
                 done
                 ;;
             europe)
                 [[ $grid == O1280 && $T == 1279 ]] || continue
-                for p in "--precision=fp64" "--precision=fp32"; do
+                for p in "--legendre_precision=fp64" "--legendre_precision=fp32"; do
                     run $base $p --area=75/-25/30/45 --regional_dirtrans=fill --fields-list=1,2,4,8,16 --vordiv-list=1,2,4,8
                     for it in 100 400; do
                         run $base $p --area=75/-25/30/45 --regional_dirtrans=least_squares --least_squares_max_iterations=$it \

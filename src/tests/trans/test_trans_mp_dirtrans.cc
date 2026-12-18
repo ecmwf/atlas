@@ -18,7 +18,6 @@
 #include <algorithm>
 #include <cmath>
 #include <random>
-#include <map>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -52,7 +51,7 @@ double dot(const std::vector<double>& a, const std::vector<double>& b) {
 
 util::Config mp(const std::string& precision = "fp64") {
     util::Config config = option::type("mp");
-    config.set("precision", precision);
+    config.set("legendre_precision", precision);
     return config;
 }
 
@@ -207,7 +206,7 @@ CASE("mp dirtrans: fields held separately, as interleaved fields; matrix multipl
     }
 }
 
-CASE("mp dirtrans fp32: products accumulated in fp64 or fp32, mean removed or not") {
+CASE("mp dirtrans fp32: the smallest coefficients of a field with a large mean") {
     // a field with a large mean and steeply decaying coefficients (as temperature): its smallest coefficients are
     // where fp32 errors show
     const int T = 63;
@@ -239,21 +238,9 @@ CASE("mp dirtrans fp32: products accumulated in fp64 or fp32, mean removed or no
         return err / amp;
     };
 
-    std::map<std::string, double> errors;
-    const std::vector<std::string> accumulations{"fp64", "working"};
-    for (const std::string& accumulation : accumulations) {
-        const std::vector<bool> remove_means{true, false};
-        for (bool remove_mean : remove_means) {
-            Trans trans(Grid("F64"), T,
-                        mp("fp32") | util::Config("dirtrans_accumulation", accumulation) |
-                            util::Config("dirtrans_remove_mean", remove_mean));
-            const std::string name = accumulation + (remove_mean ? ", mean removed" : ", mean kept");
-            errors[name]           = tail_error(dirtrans(trans, gp, 1));
-            Log::info() << "fp32 accumulation " << name << ": tail error " << errors[name] << std::endl;
-        }
-    }
-    EXPECT(errors["fp64, mean removed"] <= errors["working, mean kept"]);
-    EXPECT(errors["fp64, mean removed"] < 1.e-2);
+    const double err = tail_error(dirtrans(Trans(Grid("F64"), T, mp("fp32")), gp, 1));
+    Log::info() << "fp32: tail error " << err << std::endl;
+    EXPECT(err < 1.e-2);
 }
 
 CASE("mp invtrans_adj: the adjoint of invtrans (dot products), global and cropped grids, scalars and winds") {
@@ -499,8 +486,6 @@ CASE("mp dirtrans rejects what it cannot transform") {
     Trans regular_ll(Grid("L32x17"), T, mp("fp64"));
     std::vector<double> gp_ll(size_t(regular_ll.grid().size()));
     EXPECT_THROWS(regular_ll.dirtrans(1, gp_ll.data(), sp.data()));
-
-    EXPECT_THROWS(Trans(global, T, mp("fp32") | util::Config("dirtrans_accumulation", "fp16")));
 
     // missing values (NaN)
     Trans trans(global, T, mp("fp64"));

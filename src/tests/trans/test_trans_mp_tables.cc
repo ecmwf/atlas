@@ -39,7 +39,7 @@ util::Config mp(const std::string& legendre, const std::string& precision = "fp6
     util::Config config = option::type("mp");
     config.set("legendre", legendre);
     config.set("legendre_tables", tables);
-    config.set("precision", precision);
+    config.set("legendre_precision", precision);
     config.set("polar_cutoff", polar_cutoff);
     return config;
 }
@@ -144,7 +144,7 @@ CASE("matrix multiplications by the kernel and by BLAS alike, tables and on the 
         const std::vector<std::string> precisions{"fp64", "fp32"};
         for (const std::string& precision : precisions) {
             const double tolerance = precision == "fp64" ? 1.e-12 : 1.e-4;
-            const auto config      = mp(legendre, precision) | util::Config("dirtrans_accumulation", "working");
+            const auto config      = mp(legendre, precision);
             const Trans kernel(Grid("O32"), T, config | util::Config("matrix_multiply", "builtin-kernel"));
             const Trans blas(Grid("O32"), T, config | util::Config("matrix_multiply", "blas"));
             const std::vector<int> nb_fields_list{1, 4};

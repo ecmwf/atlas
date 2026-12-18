@@ -22,7 +22,7 @@ os.makedirs(out, exist_ok=True)
 def variant(r):
     mm = r["matrix_multiply"]
     where = "mp" if mm in ("default", "streaming", "lapack") else mm
-    return f"{where} {r['precision']}"
+    return f"{where} {r['legendre_precision']}"
 
 
 rows = []
@@ -141,7 +141,7 @@ with open(os.path.join(out, "report.md"), "w") as f:
         p("|---|---|---|---|---|---|---|---|---|")
         groups = collections.OrderedDict()
         for r in tech:
-            k = (r["label"], f"T{r['T']} {r['grid']}", r["precision"], r["fields"])
+            k = (r["label"], f"T{r['T']} {r['grid']}", r["legendre_precision"], r["fields"])
             if r["layout"] == "interleaved" and r["polar_cutoff"] == "auto":
                 name = "base"
             elif r["polar_cutoff"] != "auto":

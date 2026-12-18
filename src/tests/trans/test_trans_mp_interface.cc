@@ -63,7 +63,7 @@ std::vector<double> values(const Field& field) {
 }
 
 util::Config mp(const std::string& precision = "fp64") {
-    return option::type("mp") | util::Config("precision", precision);
+    return option::type("mp") | util::Config("legendre_precision", precision);
 }
 
 //-----------------------------------------------------------------------------

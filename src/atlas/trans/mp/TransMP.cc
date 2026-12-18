@@ -46,25 +46,15 @@ static TransBuilderGrid<TransMP> builder("mp", "mp");
 // selecting a backend by name (e.g. MIR) find it
 static VorDivToUVBuilder<VorDivToUVLocal> vordiv_to_uv_builder("mp");
 
-TransMP::Precision precision(const eckit::Configuration& config) {
-    const auto value = config.getString("precision", "fp64");
+TransMP::Precision legendre_precision(const eckit::Configuration& config) {
+    const auto value = config.getString("legendre_precision", "fp64");
     if (value == "fp64") {
         return TransMP::Precision::fp64;
     }
     if (value == "fp32") {
         return TransMP::Precision::fp32;
     }
-    ATLAS_THROW_EXCEPTION("TransMP: precision \"" << value << "\" is not one of the supported: fp64, fp32");
-}
-
-// Direct transforms in fp32: products accumulated in fp64 ("fp64", default) or in the working precision
-bool dirtrans_accumulation_fp64(const eckit::Configuration& config) {
-    const auto value = config.getString("dirtrans_accumulation", "fp64");
-    if (value != "fp64" && value != "working") {
-        ATLAS_THROW_EXCEPTION("TransMP: dirtrans_accumulation \"" << value
-                                                                  << "\" is not one of the supported: fp64, working");
-    }
-    return value == "fp64";
+    ATLAS_THROW_EXCEPTION("TransMP: legendre_precision \"" << value << "\" is not one of the supported: fp64, fp32");
 }
 
 }  // namespace
@@ -78,9 +68,7 @@ TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, con
     grid_(grid, domain),
     truncation_(static_cast<int>(truncation)),
     cache_(cache),
-    precision_(mp::precision(config)),
-    dirtrans_accumulation_fp64_(mp::dirtrans_accumulation_fp64(config)),
-    dirtrans_remove_mean_(config.getBool("dirtrans_remove_mean", true)),
+    precision_(mp::legendre_precision(config)),
     warning_(config.getInt("warning", 1)),
     precompute_(config.getBool("precompute", false)) {
     ATLAS_TRACE("TransMP constructor");

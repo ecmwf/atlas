@@ -38,8 +38,9 @@ struct SpectralFields;
 /// Direct transforms (and the adjoint of the inverse transforms) from Gaussian grids, global or cropped.
 ///
 /// Configuration:
-/// - "precision": "fp64" (default) or "fp32", the working precision on structured grids: Legendre polynomials (and
-///   their caches), Legendre products and Fourier coefficients (the FFTs: "fft_precision"). Polynomials are computed in fp64, then rounded;
+/// - "legendre_precision": "fp64" (default) or "fp32", the working precision of the Legendre transforms on structured
+///   grids: polynomials (and their caches), products (inverse and direct) and Fourier coefficients (the FFTs:
+///   "fft_precision"). Polynomials are computed in fp64, then rounded;
 ///   vorticity/divergence to U/V is spectral, in fp64; input and output arrays are fp64
 ///   (converted on the fly); unstructured grids are always transformed in fp64
 /// - "matrix_multiply": the Legendre matrix multiplications, of tables or on the fly (see "legendre")
@@ -60,10 +61,10 @@ struct SpectralFields;
 ///     FFTW with its threads library (for a thread-safe planner): without (e.g. MKL's FFTW interface) it is
 ///     "fftw-estimate" and no wisdom is cached, with a warning if configured (not if it is the library's default)
 ///   - "mkl", "pocketfft"
-/// - "fft_precision": "fp64" (default) or "fp32", the precision of the FFTs, inverse and direct, whatever "precision"
-///   is, with errors of ~1e-7. In "fp32" inverse transforms are 3-12% faster with FFTW and 6-17% with MKL, but 2-15%
-///   slower with pocketfft (T639 and T1279, "precision" "fp32"). An error if the FFT has no single precision in this
-///   build (see linalg::fft::has_fp32).
+/// - "fft_precision": "fp64" (default) or "fp32", the precision of the FFTs, inverse and direct, whatever
+///   "legendre_precision" is, with errors of ~1e-7. In "fp32" inverse transforms are 3-12% faster with FFTW and 6-17%
+///   with MKL, but 2-15% slower with pocketfft (T639 and T1279, "legendre_precision" "fp32"). An error if the FFT has
+///   no single precision in this build (see linalg::fft::has_fp32).
 ///   Regional grids transformed without FFT are in fp64 regardless
 /// - "precompute": unstructured grids, polynomials of all points precomputed (default false)
 /// - "write_legendre", "export_legendre": the Legendre cache of the transform, written to a file (which must not
@@ -92,10 +93,8 @@ struct SpectralFields;
 ///   and benchmarks), and tunes the on-the-fly products (ATLAS_TRANS_MP_OTF_BLOCK, _NV, _BLAS, _TILE, as above)
 ///
 /// Direct transforms (Gaussian quadrature, with the Legendre tables and products of the inverse transforms):
-/// - "dirtrans_accumulation": precision fp32, "fp64" (default: the products of the fp32 polynomials accumulated in
-///   fp64, from fp64 Fourier coefficients) or "working" (all fp32)
-/// - "dirtrans_remove_mean": the (area-weighted) mean of each field removed before the transform, in fp64, and added
-///   back to its (0, 0) coefficient (default true): rounding errors relative to the field's variations, not its mean
+/// - the (area-weighted) mean of each field is removed before the transform, in fp64, and added back to its (0, 0)
+///   coefficient: rounding errors are relative to the field's variations, not its mean
 /// - "regional_dirtrans": cropped grids, whose fields have no unique spherical harmonics, required:
 ///   - "fill": the fields extended to the global grid, from the nearest point of the area (row nearest in latitude,
 ///     then longitude) tapered to the area mean (winds: to zero) over "fill_width" degrees (default 720 / truncation, two of the shortest wavelengths),
@@ -279,8 +278,8 @@ private:
                          const detail::SpectralFields<detail::SpectralOutput<IOValue>>&, Direction) const;
 
     // The first nb_wind_fields fields are u, v, to the spectra of u / cos(lat), v / cos(lat) (direct), or the adjoint
-    // of the inverse transform of U, V (adjoint); in the working precision Value, accumulated in Acc
-    template <typename Value, typename Acc, typename IOValue>
+    // of the inverse transform of U, V (adjoint); in the working precision Value
+    template <typename Value, typename IOValue>
     void dirtrans_structured(const IOValue* const gp_fields[], int nb_wind_fields,
                              const std::vector<detail::SpectralOutput<IOValue>>& spectra, Direction) const;
 
@@ -296,8 +295,6 @@ private:
     int truncation_;
     Cache cache_;  // as given (the Legendre tables it holds are used in place)
     Precision precision_;
-    bool dirtrans_accumulation_fp64_;
-    bool dirtrans_remove_mean_;
     int warning_;
 
     // unstructured grids

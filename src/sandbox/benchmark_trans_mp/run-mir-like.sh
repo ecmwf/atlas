@@ -60,7 +60,7 @@ for g in "${grids[@]}"; do
             for run in create load; do
                 echo "+ $grid T$T $precision $fft $legendre ($run)" >&2
                 env ${preload:+LD_PRELOAD="$preload"} "$out/atlas-benchmark-mirlike-mp" --grid="$grid" \
-                    --truncation="$T" --precision="$precision" --fft="$fft" --legendre="$legendre" \
+                    --truncation="$T" --legendre_precision="$precision" --fft="$fft" --legendre="$legendre" \
                     --fields="$fields" --vordiv="$vordiv" --cache="$out/$name.legendre" >"$out/$name-$run.log" 2>&1 ||
                     { echo "failed: see $out/$name-$run.log" >&2; continue; }
                 grep '^RESULT' "$out/$name-$run.log"

@@ -48,7 +48,7 @@ using trans::mp::CacheContents;
 
 util::Config mp(const std::string& precision = "fp64") {
     util::Config config = option::type("mp");
-    config.set("precision", precision);
+    config.set("legendre_precision", precision);
     return config;
 }
 
@@ -655,11 +655,15 @@ CASE("mp polar_cutoff: auto, off, or a threshold") {
         EXPECT(max_relative_difference(invtrans(Trans(grid, T, mp("fp64") | cutoff), sp, 2), ref) < fp64_tolerance);
     }
 
-    // a threshold above every polynomial: nothing left to transform, either way (but the mean, if removed)
-    const Trans nothing(grid, T,
-                        mp("fp64") | util::Config("polar_cutoff", 1.e30) | util::Config("dirtrans_remove_mean", false));
+    // a threshold above every polynomial: nothing left to transform, either way, but the mean (added back by the
+    // direct transform to the (0, 0) coefficients)
+    const Trans nothing(grid, T, mp("fp64") | util::Config("polar_cutoff", 1.e30));
     EXPECT(max_abs(invtrans(nothing, sp, 2)) == 0.);
-    EXPECT(max_abs(dirtrans(nothing, ref, 2)) == 0.);
+    auto sp_nothing = dirtrans(nothing, ref, 2);
+    for (int f = 0; f < 2; ++f) {
+        sp_nothing[spectral_index(T, 0, 0, 0, f, 2)] = 0.;
+    }
+    EXPECT(max_abs(sp_nothing) == 0.);
 }
 
 //-----------------------------------------------------------------------------

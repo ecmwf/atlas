@@ -4,7 +4,7 @@
 #
 # usage: run-sweep.sh <build-dir> <output-dir> <grid> <truncation> [<configuration>...]
 #
-#   configuration: benchmark options for one run, quoted (e.g. "--precision=fp32 --fields=4");
+#   configuration: benchmark options for one run, quoted (e.g. "--legendre_precision=fp32 --fields=4");
 #                  default: fp64 and fp32, one field
 #
 # The benchmark and libatlas are copied to <output-dir> first, so the build can change while the sweep runs.
@@ -24,7 +24,7 @@ grid=$3
 truncation=$4
 shift 4
 configurations=("$@")
-(( ${#configurations[@]} )) || configurations=("--precision=fp64" "--precision=fp32")
+(( ${#configurations[@]} )) || configurations=("--legendre_precision=fp64" "--legendre_precision=fp32")
 
 mkdir -p "$out/lib"
 out=$(cd "$out" && pwd)

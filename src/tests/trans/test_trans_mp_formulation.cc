@@ -59,7 +59,7 @@ std::vector<Configuration> configurations() {
                 const std::string& legendre = formulation.first;
                 const std::string& tables   = formulation.second;
                 util::Config config = option::type("mp");
-                config.set("precision", precision);
+                config.set("legendre_precision", precision);
                 config.set("legendre", legendre);
                 config.set("legendre_tables", tables);
                 config.set("simd", simd);

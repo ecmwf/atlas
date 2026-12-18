@@ -85,7 +85,7 @@ util::Config trans_config(const std::string& backend, const std::string& precisi
         config.set("fft", fft_backend);
     }
     if (backend == "mp") {
-        config.set("precision", precision);
+        config.set("legendre_precision", precision);
         if (not mp_fft.empty()) {
             config.set("fft", mp_fft);
         }
@@ -112,7 +112,7 @@ public:
         add_option(new SimpleOption<std::string>("grid", "grid name (default O32)"));
         add_option(new SimpleOption<long>("truncation", "spectral truncation (default 31)"));
         add_option(new SimpleOption<std::string>("backend", "backend: local or mp (default mp)"));
-        add_option(new SimpleOption<std::string>("precision", "mp working precision: fp64 or fp32 (default fp64)"));
+        add_option(new SimpleOption<std::string>("legendre_precision", "mp: fp64 or fp32 (default fp64)"));
         add_option(new SimpleOption<std::string>("reference",
                                                  "reference backend for timing and accuracy: local, mp "
                                                  "or none (default local; the reference is always fp64)"));
@@ -152,7 +152,7 @@ int Tool::execute(const Args& args) {
     const std::string gridname  = args.getString("grid", "O32");
     const int T                 = int(args.getLong("truncation", 31));
     const std::string backend   = args.getString("backend", "mp");
-    const std::string precision = args.getString("precision", "fp64");
+    const std::string precision = args.getString("legendre_precision", "fp64");
     const std::string reference = args.getString("reference", "local");
     const std::string mm        = args.getString("matrix_multiply", "");
     const int niter             = int(args.getLong("niter", 5));
@@ -327,7 +327,8 @@ int Tool::execute(const Args& args) {
         }
 
         Log::info() << std::setprecision(6) << "RESULT grid=" << gridname << (area.empty() ? "" : "[" + area + "]")
-                    << " T=" << T << " backend=" << backend << " precision=" << (backend == "mp" ? precision : "fp64")
+                    << " T=" << T << " backend=" << backend
+                    << " legendre_precision=" << (backend == "mp" ? precision : "fp64")
                     << " matrix_multiply=" << (mm.empty() ? "default" : mm)
                     << " polar_cutoff=" << (cutoff.empty() ? "auto" : cutoff)
                     << " mp_fft=" << (mp_fft.empty() ? "default" : mp_fft) << " fft_precision=" << fft_precision

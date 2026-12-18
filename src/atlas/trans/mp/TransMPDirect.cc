@@ -269,13 +269,10 @@ void TransMP::dirtrans_fields(const IOValue* const gp_fields[], const SpectralFi
 
     const int nb_wind_fields = 2 * int(nb_vordiv);
     if (precision_ == Precision::fp64) {
-        dirtrans_structured<double, double>(gp_fields, nb_wind_fields, fields, direction);
-    }
-    else if (dirtrans_accumulation_fp64_) {
-        dirtrans_structured<float, double>(gp_fields, nb_wind_fields, fields, direction);
+        dirtrans_structured<double>(gp_fields, nb_wind_fields, fields, direction);
     }
     else {
-        dirtrans_structured<float, float>(gp_fields, nb_wind_fields, fields, direction);
+        dirtrans_structured<float>(gp_fields, nb_wind_fields, fields, direction);
     }
 
     if (nb_vordiv > 0) {
@@ -293,7 +290,7 @@ void TransMP::dirtrans_fields(const IOValue* const gp_fields[], const SpectralFi
     }
 }
 
-template <typename Value, typename Acc, typename IOValue>
+template <typename Value, typename IOValue>
 void TransMP::dirtrans_structured(const IOValue* const gp_fields[], const int nb_wind_fields,
                                   const std::vector<SpectralOutput<IOValue>>& spectra,
                                   const Direction direction) const {
@@ -304,7 +301,7 @@ void TransMP::dirtrans_structured(const IOValue* const gp_fields[], const int nb
 
     // (direct) the mean of each field, in fp64: removed before the transform, added to its (0, 0) coefficient after
     std::vector<double> means(spectra.size(), 0.);
-    if (direct && dirtrans_remove_mean_) {
+    if (direct) {
         ATLAS_TRACE("mean");
         const std::vector<double>& weights = geometry_->gaussian_weights();
         for (int jfld = 0; jfld < nb_fields; jfld++) {
@@ -325,13 +322,13 @@ void TransMP::dirtrans_structured(const IOValue* const gp_fields[], const int nb
 
     // Fourier coefficients (zero beyond each latitude's wavenumbers)
     const size_t size = spectra.size() * 2 * eckit::into_unsigned(nlats) * eckit::into_unsigned(truncation_ + 1);
-    PooledBuffer<Acc> scl_fourier(size);
-    std::fill(scl_fourier.data(), scl_fourier.data() + size, Acc(0));
+    PooledBuffer<Value> scl_fourier(size);
+    std::fill(scl_fourier.data(), scl_fourier.data() + size, Value(0));
 
     fourier_->direct(nb_fields, nb_wind_fields, gp_fields, means, scl_fourier.data(), direction);
     legendre_->direct<Value>(nlats, scl_fourier.data(), spectra, direction);
 
-    for (int jfld = 0; jfld < nb_fields && direct && dirtrans_remove_mean_; jfld++) {
+    for (int jfld = 0; jfld < nb_fields && direct; jfld++) {
         spectra[jfld][0] = static_cast<IOValue>(static_cast<double>(spectra[jfld][0]) + means[jfld]);
     }
 }

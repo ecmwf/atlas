@@ -602,8 +602,8 @@ void TransMP::Legendre::inverse(const int nlats, const std::vector<SpectralField
 // Direct (and adjoint) Legendre transform, per zonal wavenumber m: the hemispheres' Fourier coefficients combined
 // (symmetric: north + south, antisymmetric: north - south; direct: weighted), multiplied by the transposed
 // polynomials, and written to each field's coefficients (the reverse of the inverse transform's split)
-template <typename Value, typename Acc, typename SpValue>
-void TransMP::Legendre::direct(const int nlats, const Acc scl_fourier[],
+template <typename Value, typename SpValue>
+void TransMP::Legendre::direct(const int nlats, const Value scl_fourier[],
                                const std::vector<SpectralOutput<SpValue>>& spectra, const Direction direction) const {
     const int nb_fields   = int(spectra.size());
     const bool direct     = direction == Direction::direct;
@@ -628,39 +628,40 @@ void TransMP::Legendre::direct(const int nlats, const Acc scl_fourier[],
 
     // hemispheres combined: hemisphere latitude jlat (from the pole) is product column nlats_m - nlatsH + jlat, if
     // any; its Legendre latitude (that column from the first non-negligible one) gives its weight
-    auto combine = [&](int jm, Acc* fourier_sym, Acc* fourier_asym) {
+    auto combine = [&](int jm, Value* fourier_sym, Value* fourier_asym) {
         const int n_imag   = jm > 0 ? 2 : 1;
         const int nrows    = nrows_m(jm);
         const int nlats_jm = nlats_m(jm);
-        std::fill(fourier_sym, fourier_sym + size_t(nrows) * size_t(nlats_jm), Acc(0));
-        std::fill(fourier_asym, fourier_asym + size_t(nrows) * size_t(nlats_jm), Acc(0));
-        auto hemisphere = [&](int nlatsH, Acc sign, auto&& jlat_in) {
+        std::fill(fourier_sym, fourier_sym + size_t(nrows) * size_t(nlats_jm), Value(0));
+        std::fill(fourier_asym, fourier_asym + size_t(nrows) * size_t(nlats_jm), Value(0));
+        auto hemisphere = [&](int nlatsH, Value sign, auto&& jlat_in) {
             for (int jlat = 0; jlat < nlatsH; jlat++) {
                 const int col = nlats_jm - nlatsH + jlat;
                 if (col < 0) {
                     continue;
                 }
-                const Acc w = direct ? static_cast<Acc>(weights[col + nlat0_[jm]]) : Acc(1);
+                const Value w = direct ? static_cast<Value>(weights[col + nlat0_[jm]]) : Value(1);
                 for (int jfld = 0; jfld < nb_fields; jfld++) {
                     for (int imag = 0; imag < n_imag; imag++) {
                         const size_t k = size_t(jfld + nb_fields * imag) + size_t(nrows) * size_t(col);
-                        const Acc f    = w * scl_fourier[fourier_index(jfld, imag, jlat_in(jlat), jm, nb_fields, nlats)];
+                        const Value f =
+                            w * scl_fourier[fourier_index(jfld, imag, jlat_in(jlat), jm, nb_fields, nlats)];
                         fourier_sym[k] += f;
                         fourier_asym[k] += sign * f;
                     }
                 }
             }
         };
-        hemisphere(geometry_.nlatsNH, Acc(1), [](int jlat) { return jlat; });
-        hemisphere(geometry_.nlatsSH, Acc(-1), [nlats](int jlat) { return nlats - jlat - 1; });
+        hemisphere(geometry_.nlatsNH, Value(1), [](int jlat) { return jlat; });
+        hemisphere(geometry_.nlatsSH, Value(-1), [nlats](int jlat) { return nlats - jlat - 1; });
     };
 
     // the products' columns, in descending n (as the polynomials), to each field (up to its own truncation)
-    auto scatter = [&](int jm, const Acc* sym, const Acc* asym) {
+    auto scatter = [&](int jm, const Value* sym, const Value* asym) {
         const int n_imag = jm > 0 ? 2 : 1;
         const int nrows  = nrows_m(jm);
         for (int jn = truncation_ + 1; jn >= jm; jn--) {
-            const Acc*& col = (jn - jm) % 2 == 0 ? sym : asym;
+            const Value*& col = (jn - jm) % 2 == 0 ? sym : asym;
             for (int imag = 0; imag < n_imag; imag++) {
                 for (int jfld = 0; jfld < nb_fields; jfld++) {
                     const auto& field = spectra[jfld];
@@ -680,37 +681,28 @@ void TransMP::Legendre::direct(const int nlats, const Acc scl_fourier[],
         nlats_max = std::max<int>(nlats_max, nlats_m(jm));
     }
     const size_t nrows_max = 2 * spectra.size();
-    PooledBuffer<Acc> fourier_sym(nrows_max * size_t(nlats_max));
-    PooledBuffer<Acc> fourier_asym(nrows_max * size_t(nlats_max));
-    PooledBuffer<Acc> spectra_sym(nrows_max * nsym_m(0));
-    PooledBuffer<Acc> spectra_asym(nrows_max * nasym_m(0));
-    PooledBuffer<Acc> spectra_transposed(kernel ? nrows_max * nsym_m(0) : 0);
-    // the polynomials converted (BLAS from an fp32 table, fp64 accumulation)
-    const bool convert = not kernel && not std::is_same_v<Value, Acc>;
-    PooledBuffer<Acc> polynomials(convert && not otf_ ? nsym_m(0) * size_t(nlats_max) : 0);
+    PooledBuffer<Value> fourier_sym(nrows_max * size_t(nlats_max));
+    PooledBuffer<Value> fourier_asym(nrows_max * size_t(nlats_max));
+    PooledBuffer<Value> spectra_sym(nrows_max * nsym_m(0));
+    PooledBuffer<Value> spectra_asym(nrows_max * nasym_m(0));
+    PooledBuffer<Value> spectra_transposed(kernel ? nrows_max * nsym_m(0) : 0);
 
-    // on the fly: the polynomials generated as multiplied, fused (few rows), or in tiles of latitudes (in Acc)
+    // on the fly: the polynomials generated as multiplied, fused (few rows), or in tiles of latitudes
     // multiplied by BLAS, accumulated over tiles (many rows)
-    const bool otf_blas = otf_ && on_the_fly_blas(int(nrows_max), std::is_same_v<Acc, float>);
+    const bool otf_blas = otf_ && on_the_fly_blas(int(nrows_max), std::is_same_v<Value, float>);
     const int tile      = otf_tile_;
     const size_t ldt    = LegendreOnTheFly::tile_leading_dimension(tile);
-    PooledBuffer<Acc> tile_sym(otf_blas ? ldt * nsym_m(0) : 0);
-    PooledBuffer<Acc> tile_asym(otf_blas ? ldt * nasym_m(0) : 0);
+    PooledBuffer<Value> tile_sym(otf_blas ? ldt * nsym_m(0) : 0);
+    PooledBuffer<Value> tile_asym(otf_blas ? ldt * nasym_m(0) : 0);
     PooledBuffer<double> otf_work(otf_ && not otf_blas ? otf_->workspace_size(int(nrows_max)) : 0);
 
-    auto legendre_gemm_t = [&](const Acc* A, const Value* B, Acc* C, int m, size_t k, int n) {
+    auto legendre_gemm_t = [&](const Value* A, const Value* B, Value* C, int m, size_t k, int n) {
         if (kernel) {
             legendre_product_transposed(instruction_set_, A, B, C, m, k, n, spectra_transposed.data());
             return;
         }
 #if ATLAS_HAVE_BLAS
-        if constexpr (std::is_same_v<Value, Acc>) {
-            blas_gemm_t(A, B, C, m, k, n);
-        }
-        else {
-            std::copy(B, B + k * size_t(n), polynomials.data());
-            blas_gemm_t(A, polynomials.data(), C, m, k, n);
-        }
+        blas_gemm_t(A, B, C, m, k, n);
 #endif
     };
 
@@ -748,14 +740,9 @@ void TransMP::Legendre::direct(const int nlats, const Acc scl_fourier[],
 template void TransMP::Legendre::inverse<double, double>(int, const std::vector<SpectralField<double>>&,
                                                          double[]) const;
 template void TransMP::Legendre::inverse<float, double>(int, const std::vector<SpectralField<double>>&, float[]) const;
-template void TransMP::Legendre::direct<double, double, double>(int, const double[],
-                                                                const std::vector<SpectralOutput<double>>&,
-                                                                Direction) const;
-template void TransMP::Legendre::direct<float, double, double>(int, const double[],
-                                                               const std::vector<SpectralOutput<double>>&,
-                                                               Direction) const;
-template void TransMP::Legendre::direct<float, float, double>(int, const float[],
-                                                              const std::vector<SpectralOutput<double>>&,
-                                                              Direction) const;
+template void TransMP::Legendre::direct<double, double>(int, const double[],
+                                                        const std::vector<SpectralOutput<double>>&, Direction) const;
+template void TransMP::Legendre::direct<float, double>(int, const float[], const std::vector<SpectralOutput<double>>&,
+                                                       Direction) const;
 
 }  // namespace atlas::trans::mp

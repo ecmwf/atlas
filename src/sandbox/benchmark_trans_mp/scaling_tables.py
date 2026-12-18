@@ -11,7 +11,7 @@ table = collections.OrderedDict()  # (grid, T) -> (kind, n) -> {"local", "fp64",
 for r in rows:
     kind, n = ("scalars", int(r["fields"])) if r["vordiv"] == "0" else ("wind pairs", int(r["vordiv"]))
     cell = table.setdefault((r["grid"], r["T"]), collections.OrderedDict()).setdefault((kind, n), {})
-    cell["mp " + r["precision"]] = float(r["invtrans_min_s"])
+    cell["mp " + r["legendre_precision"]] = float(r["invtrans_min_s"])
     if float(r["reference_min_s"]) > 0:
         cell["local fp64"] = float(r["reference_min_s"])
 

@@ -27,11 +27,10 @@ namespace trans::mp {
 template <typename Value>
 void legendre_product(InstructionSet, const Value* A, const Value* B, Value* C, int m, size_t k, int n, Value* work);
 
-/// direct (and the adjoint of the inverse): C (m x k) = A (m x n) B^T, accumulated in Acc (the working precision, or
-/// fp64 from fp32 polynomials); work: m k values
-template <typename Value, typename Acc>
-void legendre_product_transposed(InstructionSet, const Acc* A, const Value* B, Acc* C, int m, size_t k, int n,
-                                 Acc* work);
+/// direct (and the adjoint of the inverse): C (m x k) = A (m x n) B^T; work: m k values
+template <typename Value>
+void legendre_product_transposed(InstructionSet, const Value* A, const Value* B, Value* C, int m, size_t k, int n,
+                                 Value* work);
 
 /// the most rows for which the products are as fast as BLAS GEMM or faster (at the resolutions in use, up to T1279)
 int legendre_product_rows_max(InstructionSet);

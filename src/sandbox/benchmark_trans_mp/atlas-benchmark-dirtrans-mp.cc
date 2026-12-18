@@ -87,8 +87,7 @@ public:
     Tool(int argc, char** argv): AtlasTool(argc, argv) {
         add_option(new SimpleOption<std::string>("grid", "grid name (default O32)"));
         add_option(new SimpleOption<long>("truncation", "spectral truncation (default 31)"));
-        add_option(new SimpleOption<std::string>("precision", "working precision: fp64 or fp32 (default fp64)"));
-        add_option(new SimpleOption<std::string>("dirtrans_accumulation", "fp32: fp64 (default) or working"));
+        add_option(new SimpleOption<std::string>("legendre_precision", "fp64 or fp32 (default fp64)"));
         add_option(new SimpleOption<std::string>("matrix_multiply", "Legendre products (default auto)"));
         add_option(new SimpleOption<std::string>("fields-list", "numbers of scalar fields, comma-separated"));
         add_option(new SimpleOption<std::string>("vordiv-list", "numbers of wind pairs, comma-separated"));
@@ -106,8 +105,7 @@ public:
 int Tool::execute(const Args& args) {
     const std::string gridname  = args.getString("grid", "O32");
     const int T                 = int(args.getLong("truncation", 31));
-    const std::string precision = args.getString("precision", "fp64");
-    const std::string acc       = args.getString("dirtrans_accumulation", "");
+    const std::string precision = args.getString("legendre_precision", "fp64");
     const std::string mm        = args.getString("matrix_multiply", "");
     const std::string regional  = args.getString("regional_dirtrans", "");
     const std::string fft       = args.getString("fft", "");
@@ -146,10 +144,7 @@ int Tool::execute(const Args& args) {
     }
 
     util::Config config = option::type("mp");
-    config.set("precision", precision);
-    if (not acc.empty()) {
-        config.set("dirtrans_accumulation", acc);
-    }
+    config.set("legendre_precision", precision);
     if (not mm.empty()) {
         config.set("matrix_multiply", mm);
     }
@@ -278,8 +273,7 @@ int Tool::execute(const Args& args) {
         const double single_s = single ? (dirtrans_single(), time(dirtrans_single, "dirtrans one call per field")) : -1.;
 
         Log::info() << std::setprecision(6) << "RESULT grid=" << gridname << (area.empty() ? "" : "[" + area + "]")
-                    << " T=" << T << " precision=" << precision
-                    << " dirtrans_accumulation=" << (acc.empty() ? "fp64" : acc)
+                    << " T=" << T << " legendre_precision=" << precision
                     << " matrix_multiply=" << (mm.empty() ? "auto" : mm)
                     << " regional_dirtrans=" << (regional.empty() ? "none" : regional)
                     << " fft=" << (fft.empty() ? "default" : fft) << " fft_precision=" << fft_precision

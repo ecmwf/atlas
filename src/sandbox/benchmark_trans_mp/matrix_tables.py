@@ -8,11 +8,11 @@ rows = [r for r in csv.DictReader(open(sys.argv[1]), delimiter="\t") if r["grid"
 compact = "--compact" in sys.argv
 
 VARIANTS = [
-    ("mp fp64", lambda r: r["precision"] == "fp64" and r["matrix_multiply"] == "default"),
-    ("fp64 builtin-kernel", lambda r: r["precision"] == "fp64" and r["matrix_multiply"] == "builtin-kernel"),
-    ("fp64 blas", lambda r: r["precision"] == "fp64" and r["matrix_multiply"] == "blas"),
-    ("fp64 lapack", lambda r: r["precision"] == "fp64" and r["matrix_multiply"] == "lapack"),
-    ("mp fp32", lambda r: r["precision"] == "fp32" and r["matrix_multiply"] == "default"),
+    ("mp fp64", lambda r: r["legendre_precision"] == "fp64" and r["matrix_multiply"] == "default"),
+    ("fp64 builtin-kernel", lambda r: r["legendre_precision"] == "fp64" and r["matrix_multiply"] == "builtin-kernel"),
+    ("fp64 blas", lambda r: r["legendre_precision"] == "fp64" and r["matrix_multiply"] == "blas"),
+    ("fp64 lapack", lambda r: r["legendre_precision"] == "fp64" and r["matrix_multiply"] == "lapack"),
+    ("mp fp32", lambda r: r["legendre_precision"] == "fp32" and r["matrix_multiply"] == "default"),
 ]
 
 table = collections.OrderedDict()  # (grid, T) -> (kind, n) -> {variant: time, "local": time}

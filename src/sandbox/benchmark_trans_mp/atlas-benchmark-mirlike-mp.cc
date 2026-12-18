@@ -84,7 +84,7 @@ public:
         add_option(new SimpleOption<std::string>("grid", "grid name (default O32)"));
         add_option(new SimpleOption<long>("truncation", "spectral truncation (default 31)"));
         add_option(new SimpleOption<std::string>("backend", "backend: mp (default) or local"));
-        add_option(new SimpleOption<std::string>("precision", "mp working precision: fp64 or fp32 (default fp64)"));
+        add_option(new SimpleOption<std::string>("legendre_precision", "mp: fp64 or fp32 (default fp64)"));
         add_option(new SimpleOption<std::string>("fft", "mp FFT backend, e.g. fftw-estimate or fftw-measure (default: mp's)"));
         add_option(new SimpleOption<std::string>("fft_precision", "precision of mp's FFTs: fp64 or fp32 (default fp64)"));
         add_option(new SimpleOption<std::string>("legendre", "mp polynomials: on-the-fly or table (default: mp's)"));
@@ -100,7 +100,7 @@ int Tool::execute(const Args& args) {
     const std::string gridname  = args.getString("grid", "O32");
     const int T                 = int(args.getLong("truncation", 31));
     const std::string backend   = args.getString("backend", "mp");
-    const std::string precision = args.getString("precision", "fp64");
+    const std::string precision = args.getString("legendre_precision", "fp64");
     const std::string fft       = args.getString("fft", "");
     const std::string fft_precision = args.getString("fft_precision", "fp64");
     const std::string legendre  = args.getString("legendre", "");
@@ -109,7 +109,7 @@ int Tool::execute(const Args& args) {
 
     util::Config config = option::type(backend);
     if (backend == "mp") {
-        config.set("precision", precision);
+        config.set("legendre_precision", precision);
         if (not fft.empty()) {
             config.set("fft", fft);
         }
@@ -181,7 +181,8 @@ int Tool::execute(const Args& args) {
 
     const auto planned = linalg::FFTWMeasure::planned();
     Log::info() << std::setprecision(6) << "RESULT grid=" << gridname << (area.empty() ? "" : "[" + area + "]")
-                << " T=" << T << " backend=" << backend << " precision=" << (backend == "mp" ? precision : "fp64")
+                << " T=" << T << " backend=" << backend
+                << " legendre_precision=" << (backend == "mp" ? precision : "fp64")
                 << " fft=" << (fft.empty() ? "default" : fft) << " fft_precision=" << fft_precision
                 << " legendre=" << (legendre.empty() ? "default" : legendre) << " fields=" << nb_scalar
                 << " vordiv=" << nb_vordiv << " cache_create_s=" << create_s << " cache_load_s=" << load_s

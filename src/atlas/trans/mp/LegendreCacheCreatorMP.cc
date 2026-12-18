@@ -67,7 +67,8 @@ std::string hash(const eckit::Configuration& config, const std::string& fft_with
 
     // what changes the cache: the working precision, how the tables are computed, and what it holds (tables, the
     // wisdom of an FFT that has any); defaults are not added
-    if (auto precision = config.getString("precision", "fp64"); precision != "fp64") {
+    // (as "precision" before it was "legendre_precision": the same caches, by the same names)
+    if (auto precision = config.getString("legendre_precision", "fp64"); precision != "fp64") {
         h << "precision" << precision;
     }
     if (auto tables = detail::option(config, "legendre_tables", "ATLAS_TRANS_MP_LEGENDRE_TABLES", "recurrence");
@@ -197,7 +198,7 @@ size_t LegendreCacheCreatorMP::estimate() const {
     if (not cacheable()) {
         return 0;
     }
-    const size_t bytes  = config_.getString("precision", "fp64") == "fp32" ? sizeof(float) : sizeof(double);
+    const size_t bytes  = config_.getString("legendre_precision", "fp64") == "fp32" ? sizeof(float) : sizeof(double);
     const size_t T      = eckit::into_unsigned(truncation_);
     const size_t tables = with_tables(config_) ? T * T * T / 2 * bytes : 0;
     const size_t wisdom = TransMP::Fourier::has_wisdom(config_) ? size_t(4) << 20 : 0;

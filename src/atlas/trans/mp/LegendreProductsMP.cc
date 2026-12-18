@@ -14,10 +14,6 @@
 #include <cstring>
 #include <type_traits>
 
-#if ATLAS_TRANS_MP_VECTORS && defined(__x86_64__)
-#include <immintrin.h>
-#endif
-
 namespace atlas {
 namespace trans::mp {
 
@@ -74,16 +70,16 @@ void product_scalar(const Value* A, const Value* B, Value* C, int m, size_t k, i
 
 // direct: per latitude, the polynomials times each row, accumulated in Ct (m x k, along the polynomials), then
 // transposed
-template <typename Value, typename Acc>
-void product_transposed_scalar(const Acc* A, const Value* B, Acc* C, int m, size_t k, int n, Acc* Ct) {
-    std::fill(Ct, Ct + size_t(m) * k, Acc(0));
+template <typename Value>
+void product_transposed_scalar(const Value* A, const Value* B, Value* C, int m, size_t k, int n, Value* Ct) {
+    std::fill(Ct, Ct + size_t(m) * k, Value(0));
     for (int j = 0; j < n; ++j) {
         const Value* b = B + k * size_t(j);
         for (int r = 0; r < m; ++r) {
-            const Acc a = A[size_t(r) + size_t(m) * size_t(j)];
-            Acc* c      = Ct + k * size_t(r);
+            const Value a = A[size_t(r) + size_t(m) * size_t(j)];
+            Value* c      = Ct + k * size_t(r);
             for (size_t l = 0; l < k; ++l) {
-                c[l] += a * static_cast<Acc>(b[l]);
+                c[l] += a * static_cast<Value>(b[l]);
             }
         }
     }
@@ -217,106 +213,11 @@ struct Product {
     }
 };
 
-// W values of the polynomials as a vector of Acc (converted from fp32 if the polynomials are fp32); written through a
-// reference (a 32-byte vector returned changes the ABI without AVX)
-template <typename Value, typename Acc>
-ATLAS_TRANS_MP_INLINE void load_as(const Value* p, typename VectorOf<Acc>::type& v) {
-    using V = typename VectorOf<Acc>::type;
-    if constexpr (std::is_same_v<Value, Acc>) {
-        std::memcpy(&v, p, sizeof(V));
-    }
-    else {
-        static_assert(std::is_same_v<Value, float> && std::is_same_v<Acc, double>);
-        Float4 h;
-        std::memcpy(&h, p, sizeof(Float4));
-        v = __builtin_convertvector(h, V);
-    }
-}
-
-#if defined(__x86_64__)
-// AVX2 specialisation, fp32 polynomials and fp64 sums: as ProductTransposed with intrinsics, as gcc (13) lowers the
-// vector extensions' conversion (4 x fp32 to 4 x fp64) to 128-bit halves and an insert instead of one vcvtps2pd: with
-// few rows, slower than fp64 itself (AMD Rome, T1279, one field: 1.7 s against 0.56 s)
-template <int R, int NLV, int Jt>
-ATLAS_TRANS_MP_TARGET_AVX2 ATLAS_TRANS_MP_INLINE void product_transposed_mixed_pass_avx2(const double* A,
-                                                                                          const float* B, size_t k,
-                                                                                          int j0, double* Ct, int ld) {
-    constexpr size_t L = size_t(NLV) * 4;
-    const float* b[Jt];
-    double a[R][Jt];
-    ATLAS_TRANS_MP_UNROLL
-    for (int c = 0; c < Jt; ++c) {
-        b[c] = B + k * size_t(j0 + c);
-        ATLAS_TRANS_MP_UNROLL
-        for (int r = 0; r < R; ++r) {
-            a[r][c] = A[size_t(r) + size_t(ld) * size_t(j0 + c)];
-        }
-    }
-    size_t l = 0;
-    for (; l + L <= k; l += L) {
-        __m256d acc[R][NLV];
-        ATLAS_TRANS_MP_UNROLL
-        for (int r = 0; r < R; ++r) {
-            ATLAS_TRANS_MP_UNROLL
-            for (int q = 0; q < NLV; ++q) {
-                acc[r][q] = _mm256_loadu_pd(Ct + k * size_t(r) + l + size_t(4 * q));
-            }
-        }
-        ATLAS_TRANS_MP_UNROLL
-        for (int c = 0; c < Jt; ++c) {
-            __builtin_prefetch(b[c] + size_t(Jt) * k + l);
-            ATLAS_TRANS_MP_UNROLL
-            for (int q = 0; q < NLV; ++q) {
-                const __m256d bv = _mm256_cvtps_pd(_mm_loadu_ps(b[c] + l + size_t(4 * q)));
-                ATLAS_TRANS_MP_UNROLL
-                for (int r = 0; r < R; ++r) {
-                    acc[r][q] = _mm256_fmadd_pd(_mm256_set1_pd(a[r][c]), bv, acc[r][q]);
-                }
-            }
-        }
-        ATLAS_TRANS_MP_UNROLL
-        for (int r = 0; r < R; ++r) {
-            ATLAS_TRANS_MP_UNROLL
-            for (int q = 0; q < NLV; ++q) {
-                _mm256_storeu_pd(Ct + k * size_t(r) + l + size_t(4 * q), acc[r][q]);
-            }
-        }
-    }
-    for (; l < k; ++l) {
-        for (int r = 0; r < R; ++r) {
-            double t = Ct[k * size_t(r) + l];
-            for (int c = 0; c < Jt; ++c) {
-                t += a[r][c] * double(b[c][l]);
-            }
-            Ct[k * size_t(r) + l] = t;
-        }
-    }
-}
-
-template <int R, int NLV, int J>
-ATLAS_TRANS_MP_TARGET_AVX2 void product_transposed_mixed_avx2(const double* A, const float* B, double* C, size_t k,
-                                                               int n, double* Ct, int ld) {
-    std::fill(Ct, Ct + size_t(R) * k, 0.);
-    int j0 = 0;
-    for (; j0 + J <= n; j0 += J) {
-        product_transposed_mixed_pass_avx2<R, NLV, J>(A, B, k, j0, Ct, ld);
-    }
-    for (; j0 < n; ++j0) {
-        product_transposed_mixed_pass_avx2<R, NLV, 1>(A, B, k, j0, Ct, ld);
-    }
-    for (int r = 0; r < R; ++r) {
-        for (size_t l = 0; l < k; ++l) {
-            C[size_t(r) + size_t(ld) * l] = Ct[k * size_t(r) + l];
-        }
-    }
-}
-#endif
-
 // direct: per tile of J latitudes (J contiguous streams of polynomials, as the inverse kernel's columns, the next tile
 // prefetched), the R x J values of A (leading dimension ld) held, and per block of NLV vectors along the polynomials:
 // the R x NLV partial sums loaded from Ct (R x k), J polynomial vectors each multiplied by the R rows, stored back.
 // R x NLV is 8 or 16 (independent accumulators: FMA latency hidden)
-template <int R, typename Value, typename Acc>
+template <int R, typename Value>
 struct ProductTransposed {
     static constexpr int J = 4;
 
@@ -326,24 +227,19 @@ struct ProductTransposed {
     }
 
     template <InstructionSet I>
-    static ATLAS_TRANS_MP_INLINE void run(InstructionSetTag<I>, const Acc* A, const Value* B, Acc* C, size_t k,
-                                          int n, Acc* Ct, int ld) {
+    static ATLAS_TRANS_MP_INLINE void run(InstructionSetTag<I>, const Value* A, const Value* B, Value* C, size_t k,
+                                          int n, Value* Ct, int ld) {
         constexpr int NLV = vectors<I>();
-#if defined(__x86_64__)
-        if constexpr (I == InstructionSet::avx2 && std::is_same_v<Value, float> && std::is_same_v<Acc, double>) {
-            return product_transposed_mixed_avx2<R, NLV, J>(A, B, C, k, n, Ct, ld);
-        }
-#endif
-        using V            = typename VectorOf<Acc>::type;
-        constexpr int W    = int(sizeof(V) / sizeof(Acc));
+        using V            = typename VectorOf<Value>::type;
+        constexpr int W    = int(sizeof(V) / sizeof(Value));
         constexpr size_t L = size_t(NLV) * size_t(W);
-        std::fill(Ct, Ct + size_t(R) * k, Acc(0));
+        std::fill(Ct, Ct + size_t(R) * k, Value(0));
 
         auto pass = [&](int j0, auto tile) __attribute__((always_inline)) {
             constexpr int Jt = decltype(tile)::value;
             const Value* b[Jt];
-            Acc a[R][Jt];
-            Broadcast<I, Acc> av[R][Jt]{};  // (see SimdMP.h)
+            Value a[R][Jt];
+            Broadcast<I, Value> av[R][Jt]{};  // (see SimdMP.h)
             ATLAS_TRANS_MP_UNROLL
             for (int c = 0; c < Jt; ++c) {
                 b[c] = B + k * size_t(j0 + c);
@@ -369,7 +265,7 @@ struct ProductTransposed {
                     ATLAS_TRANS_MP_UNROLL
                     for (int q = 0; q < NLV; ++q) {
                         V bv;
-                        load_as<Value, Acc>(b[c] + l + size_t(q * W), bv);
+                        std::memcpy(&bv, b[c] + l + size_t(q * W), sizeof(V));
                         ATLAS_TRANS_MP_UNROLL
                         for (int r = 0; r < R; ++r) {
                             acc[r][q] += av[r][c] * bv;
@@ -386,9 +282,9 @@ struct ProductTransposed {
             }
             for (; l < k; ++l) {
                 for (int r = 0; r < R; ++r) {
-                    Acc t = Ct[k * size_t(r) + l];
+                    Value t = Ct[k * size_t(r) + l];
                     for (int c = 0; c < Jt; ++c) {
-                        t += a[r][c] * static_cast<Acc>(b[c][l]);
+                        t += a[r][c] * static_cast<Value>(b[c][l]);
                     }
                     Ct[k * size_t(r) + l] = t;
                 }
@@ -431,14 +327,14 @@ void legendre_product(const InstructionSet isa, const Value* A, const Value* B, 
     product_scalar(A, B, C, m, k, n, work);
 }
 
-template <typename Value, typename Acc>
-void legendre_product_transposed(const InstructionSet isa, const Acc* A, const Value* B, Acc* C, int m, size_t k,
-                                 int n, Acc* work) {
+template <typename Value>
+void legendre_product_transposed(const InstructionSet isa, const Value* A, const Value* B, Value* C, int m, size_t k,
+                                 int n, Value* work) {
 #if ATLAS_TRANS_MP_VECTORS
     if (const int pass = rows_per_pass(isa, m); pass > 0) {
         for (int r0 = 0; r0 < m; r0 += pass) {
             with_rows(std::min(pass, m - r0), [&](auto rows) {
-                dispatch<ProductTransposed<decltype(rows)::value, Value, Acc>>(isa, A + r0, B, C + r0, k, n, work, m);
+                dispatch<ProductTransposed<decltype(rows)::value, Value>>(isa, A + r0, B, C + r0, k, n, work, m);
             });
         }
         return;
@@ -457,8 +353,6 @@ template void legendre_product_transposed(InstructionSet, const double*, const d
                                           double*);
 template void legendre_product_transposed(InstructionSet, const float*, const float*, float*, int, size_t, int,
                                           float*);
-template void legendre_product_transposed(InstructionSet, const double*, const float*, double*, int, size_t, int,
-                                          double*);
 
 }  // namespace trans::mp
 }  // namespace atlas
