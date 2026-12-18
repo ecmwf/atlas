@@ -122,6 +122,8 @@ void SphericalVector::do_setup(const FunctionSpace& source,
   if (adjoint_) {
     complexWeightsAdjoint_ = complexWeights_.adjoint();
     realWeightsAdjoint_ = realWeights_.adjoint();
+    adjointNonEmptyRows_ =
+        WeightsMatMulAdjoint::nonEmptyRows(complexWeightsAdjoint_);
   }
 }
 
@@ -134,7 +136,11 @@ void SphericalVector::do_execute(const FieldSet& sourceFieldSet,
   ATLAS_ASSERT(sourceFieldSet.size() == targetFieldSet.size());
 
   const auto packedSourceFieldSet = util::pack_vector_fields(sourceFieldSet);
-  auto packedTargetFieldSet = util::pack_vector_fields(targetFieldSet);
+  // The vector kernel zero-initialises every target row, so target component
+  // values only need copying when the kernel is skipped (empty weights).
+  const auto copyTargetData = complexWeights_.nonZeros() == 0;
+  auto packedTargetFieldSet =
+      util::pack_vector_fields(targetFieldSet, FieldSet{}, copyTargetData);
 
   for (auto i = 0; i < packedSourceFieldSet.size(); ++i) {
     do_execute(packedSourceFieldSet[i], packedTargetFieldSet[i], metadata);
@@ -198,7 +204,8 @@ void SphericalVector::do_execute_adjoint(Field& sourceField,
   if (complexWeightsAdjoint_.nonZeros() > 0) {
       Method::check_compatibility(sourceField, targetField, matrix());
       interpolate_vector_field(targetField, sourceField,
-                               WeightsMatMulAdjoint(complexWeightsAdjoint_, realWeightsAdjoint_));
+                               WeightsMatMulAdjoint(complexWeightsAdjoint_, realWeightsAdjoint_,
+                                                    adjointNonEmptyRows_));
   }
   sourceField.set_dirty();
   adjointHaloExchange(sourceField);
