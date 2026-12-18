@@ -270,6 +270,54 @@ CASE("grids not starting at longitude 0: inverse and direct transforms at their 
     }
 }
 
+CASE("reduced grids whose rows do not start at longitude 0: inverse and direct transforms at their longitudes") {
+    // (as above, each row with its own first longitude)
+    const auto h  = harmonics();
+    const int nb  = int(h.size());
+    const auto sp = harmonic_spectra(h);
+
+    // an octahedral grid turned by one degree: Gaussian latitudes, so also transformed directly
+    const StructuredGrid octahedral("O24");
+    std::vector<int> nx;
+    for (const auto n : octahedral.nx()) {
+        nx.push_back(int(n));
+    }
+    const StructuredGrid turned(StructuredGrid::XSpace({1., 361.}, nx, false),
+                                StructuredGrid::YSpace(grid::GaussianSpacing(48)));
+
+    for (const auto& c : configurations()) {
+        const InstructionSetScope simd(c.simd);
+        const Trans trans(turned, T, c.config);
+        EXPECT(max_relative_difference(invtrans(trans, sp, nb), harmonic_fields(turned, h)) < c.tolerance);
+
+        const auto coefficients = dirtrans(trans, harmonic_fields(turned, h), nb);
+        double worst            = 0.;
+        for (size_t i = 0; i < coefficients.size(); ++i) {
+            worst = std::max(worst, std::abs(coefficients[i] - sp[i]));
+        }
+        EXPECT(worst < c.tolerance);
+    }
+}
+
+CASE("HEALPix grids (rows starting at half a spacing, or at 45 degrees): inverse transforms at their points") {
+    // (the rows nearest the poles have 4 points: harmonics of m <= 1 are resolved on every row)
+    std::vector<Harmonic> h;
+    for (const auto& x : harmonics()) {
+        if (x.m <= 1) {
+            h.push_back(x);
+        }
+    }
+    const int nb  = int(h.size());
+    const auto sp = harmonic_spectra(h);
+
+    const Grid healpix("H8");
+    for (const auto& c : configurations()) {
+        const InstructionSetScope simd(c.simd);
+        const Trans trans(healpix, T, c.config);
+        EXPECT(max_relative_difference(invtrans(trans, sp, nb), harmonic_fields(healpix, h)) < c.tolerance);
+    }
+}
+
 CASE("winds: rotational and divergent flows of degree 1, inverse (global and cropped) and direct") {
     const auto f = flows();
     const int nb = int(f.size());
@@ -399,7 +447,10 @@ CASE("cropped grids: the global transform at the points of the domain") {
     const auto sp = random_spectra(T, 2);
     for (const auto& c : configurations()) {
         const InstructionSetScope simd(c.simd);
-        for (const auto& gridname : gaussian_grids) {
+        // (also a grid with pole rows, of an odd number of latitudes)
+        std::vector<std::string> gridnames = gaussian_grids;
+        gridnames.emplace_back("L64x33");
+        for (const auto& gridname : gridnames) {
             const std::vector<Domain> domains{europe(), southern_africa()};
             for (const Domain& domain : domains) {
                 const Grid global(gridname);

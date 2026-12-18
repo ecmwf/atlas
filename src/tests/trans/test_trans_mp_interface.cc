@@ -218,6 +218,28 @@ CASE("not implemented: gradients, adjoints of Fields") {
 
 //-----------------------------------------------------------------------------
 
+CASE("no fields: nothing to transform") {
+    const Trans trans(Grid("O16"), T, mp());
+    std::vector<double> none;
+    EXPECT_NO_THROW(trans.invtrans(0, none.data(), none.data()));
+    EXPECT_NO_THROW(trans.dirtrans(0, none.data(), none.data()));
+}
+
+CASE("constructed as such, with and without a domain or a cache") {
+    const Grid grid("O16");
+    const auto sp  = random_spectra(T, 1);
+    const auto ref = invtrans(Trans(grid, T, mp()), sp, 1);
+
+    auto transformed = [&](const trans::mp::TransMP& trans) {
+        std::vector<double> gp(size_t(trans.grid().size()));
+        trans.invtrans(1, sp.data(), gp.data());
+        return gp;
+    };
+    EXPECT(transformed(trans::mp::TransMP(grid, T)) == ref);
+    EXPECT(transformed(trans::mp::TransMP(grid, grid.domain(), T)) == ref);
+    EXPECT(transformed(trans::mp::TransMP(trans::Cache(), grid, T)) == ref);
+}
+
 CASE("accessors") {
     const std::vector<std::string> precisions{"fp64", "fp32"};
     for (const std::string& precision : precisions) {

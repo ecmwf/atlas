@@ -178,6 +178,16 @@ CASE("cache in a file: the same bytes as in memory") {
     path.unlink();
 }
 
+CASE("a cache file that is not completed: nothing is left") {
+    const auto path = new_file("test_trans_mp_cache_incomplete.legendre");
+    {
+        trans::mp::CacheFile file(path);
+        const std::vector<double> tables(4, 0.);
+        file.tables(tables.data(), tables.size() * sizeof(double));
+    }
+    EXPECT_NOT(path.exists());
+}
+
 CASE("a transform given a cache writes none") {
     const auto path = new_file("test_trans_mp_cache_not_written.legendre");
     Trans(create_cache(table), grid, T, table | option::write_legendre(path));
@@ -297,12 +307,28 @@ CASE("cache names tell apart grids of other rows, with FFT wisdom only (plans ar
     }
 }
 
+namespace {
+
+// a structured grid with a projection (a rotated pole): not for a cache
+Grid rotated() {
+    util::Config projection("type", "rotated_lonlat");
+    projection.set("north_pole", std::vector<double>{-170., 40.});
+    return Grid(util::Config("type", "regional")("nx", 8)("ny", 5)("dx", 1.)("dy", 1.)("lonlat(centre)",
+                                                                                        std::vector<double>{0., 0.}) |
+                util::Config("projection", projection));
+}
+
+}  // namespace
+
 CASE("cache names: by the kind of grid and its latitudes, or by the grid itself") {
     // global regular grids (with and without pole rows), a regional one, and an unstructured one
     const std::vector<Grid> grids{Grid("O32"),
                                   Grid("L64x33"),
                                   Grid("S64x32"),
                                   Grid("L64x33", RectangularDomain({0., 90.}, {0., 45.})),
+                                  StructuredGrid(StructuredGrid::XSpace(grid::LinearSpacing(0., 90., 10)),
+                                                 StructuredGrid::YSpace(grid::LinearSpacing(60., 30., 5))),
+                                  rotated(),
                                   UnstructuredGrid(std::vector<PointXY>{{0., 0.}, {90., 45.}})};
     std::vector<std::string> names;
     for (const Grid& g : grids) {
@@ -313,6 +339,10 @@ CASE("cache names: by the kind of grid and its latitudes, or by the grid itself"
     }
     std::sort(names.begin(), names.end());
     EXPECT(std::adjacent_find(names.begin(), names.end()) == names.end());
+
+    // (with a projection: named, and not supported)
+    EXPECT_NOT(LegendreCacheCreator(rotated(), T, table).supported());
+    EXPECT_NOT(LegendreCacheCreator(rotated(), T, table).cacheable());
 }
 
 CASE("cache names do not tell apart FFTs without wisdom: their caches hold the same") {

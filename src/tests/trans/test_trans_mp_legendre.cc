@@ -484,7 +484,7 @@ CASE("Legendre products with tables: every instruction set as the scalar impleme
         const auto isa = trans::mp::instruction_set(simd);
         double fp64    = 0.;
         double fp32    = 0.;
-        const std::vector<int> ms{1, 2, 3, 5, 8, 9, 16, 19};
+        const std::vector<int> ms{1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 19};  // (every remainder of a pass of 8 rows)
         const std::vector<std::pair<size_t, int>> sizes{{1, 1}, {37, 23}, {128, 64}, {255, 130}};
         for (int m : ms) {
             for (const auto& size : sizes) {
