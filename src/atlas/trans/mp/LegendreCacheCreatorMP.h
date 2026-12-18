@@ -44,6 +44,8 @@ public:
     bool cacheable() const override;
 
 private:
+    std::string wisdom_name() const;
+
     const Grid grid_;
     const int truncation_;
     const util::Config config_;

@@ -295,6 +295,59 @@ CASE("cache names tell apart the precision of FFTs with wisdom only") {
     }
 }
 
+CASE("cache names: FFT wisdom alone is of the grid's rows, not of the truncation or the Legendre transforms") {
+    if (measured_plans()) {
+        auto name = [](const std::string& gridname, int truncation, const util::Config& config) {
+            return LegendreCacheCreator(Grid(gridname), truncation, config).uid();
+        };
+        const util::Config legendre_fp32("legendre_precision", "fp32");
+
+        // one cache for the grid ...
+        EXPECT(name("O32", 31, measure) == name("O32", 15, measure));
+        EXPECT(name("O32", 31, measure) == name("O32", 31, measure | legendre_fp32));
+
+        // ... not for others of the same latitudes, whose rows are of other lengths
+        EXPECT(name("O32", 31, measure) != name("N32", 31, measure));
+        EXPECT(name("O32", 31, measure) != name("F32", 31, measure));
+        EXPECT(name("O32", 31, measure) != name("O48", 31, measure));
+
+        // of the library that measured the plans
+        EXPECT(not linalg::fft::wisdom_library("fftw-measure").empty());
+        EXPECT(linalg::fft::wisdom_library("fftw-estimate").empty());
+        EXPECT(name("O32", 31, measure).find("mp-fftw-measure-fp64-rows") == 0);
+        Log::info() << name("O32", 31, measure) << std::endl;
+
+        // with tables, which are of the truncation and of their precision, the cache is of all it holds
+        EXPECT(name("O32", 31, table | measure) != name("O32", 15, table | measure));
+        EXPECT(name("O32", 31, table | measure) != name("O32", 31, table | measure | legendre_fp32));
+        EXPECT(name("O32", 31, table | measure) != name("O32", 31, measure));
+    }
+
+    // nothing cached: named by the truncation, as tables
+    const LegendreCacheCreator nothing(grid, T, estimate);
+    EXPECT_NOT(nothing.cacheable());
+    EXPECT(nothing.uid() != LegendreCacheCreator(grid, T - 1, estimate).uid());
+}
+
+CASE("a cache of FFT wisdom alone, created at one truncation, serves another (no plans measured again)") {
+    if (measured_plans()) {
+        FFTWMeasure::forget();
+        const Cache cache = LegendreCacheCreator(grid, T, measure).create();
+        EXPECT(cache.legendre().size() > 0);
+
+        FFTWMeasure::forget();
+        const auto before = FFTWMeasure::planned();
+
+        // (inverse and direct: wisdom is of both directions)
+        const Trans other(cache, grid, T - 4, measure);
+        const auto values = invtrans(other, random_spectra(T - 4, 1), 1);
+        dirtrans(other, values, 1);
+
+        EXPECT(FFTWMeasure::planned().measured == before.measured);
+        EXPECT(FFTWMeasure::planned().from_wisdom > before.from_wisdom);
+    }
+}
+
 CASE("cache names tell apart grids of other rows, with FFT wisdom only (plans are of the rows' lengths)") {
     auto name = [](const std::string& gridname, const util::Config& config) {
         return LegendreCacheCreator(Grid(gridname), T, config).uid();

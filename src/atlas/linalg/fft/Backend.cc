@@ -16,6 +16,7 @@
 #include "atlas/library/Library.h"
 #include "atlas/library/defines.h"
 #include "atlas/linalg/fft/FFTWMeasure.h"
+#include "atlas/linalg/fft/FFTWPlans.h"
 #include "atlas/linalg/fft/MKL.h"
 #include "atlas/runtime/Exception.h"
 #include "atlas/runtime/Log.h"
@@ -119,6 +120,10 @@ bool available(const std::string& name) {
 bool has_wisdom(const std::string& name) {
     const Backend* backend = find(name);
     return backend != nullptr && backend->wisdom;
+}
+
+std::string wisdom_library(const std::string& name) {
+    return has_wisdom(name) ? fftw::version() : std::string();
 }
 
 bool has_fp32(const std::string& name) {

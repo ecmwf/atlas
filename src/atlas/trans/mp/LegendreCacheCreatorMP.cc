@@ -10,6 +10,7 @@
 
 #include "atlas/trans/mp/LegendreCacheCreatorMP.h"
 
+#include <cctype>
 #include <cmath>
 #include <sstream>
 #include <string>
@@ -19,6 +20,7 @@
 #include "eckit/utils/SafeCasts.h"
 
 #include "atlas/grid.h"
+#include "atlas/linalg/fft/Backend.h"
 #include "atlas/option.h"
 #include "atlas/runtime/Exception.h"
 #include "atlas/trans/Trans.h"
@@ -61,7 +63,7 @@ bool with_tables(const eckit::Configuration& config) {
     return detail::option(config, "legendre", "ATLAS_TRANS_MP_LEGENDRE", "on-the-fly") == "table";
 }
 
-// @param fft_with_wisdom the FFT (and its precision), if its wisdom is cached (none otherwise)
+// @param fft_with_wisdom what the wisdom of the FFT is of, if it has any (see wisdom_name; none otherwise)
 std::string hash(const eckit::Configuration& config, const std::string& fft_with_wisdom) {
     eckit::MD5 h;
 
@@ -82,71 +84,119 @@ std::string hash(const eckit::Configuration& config, const std::string& fft_with
     return truncate(h.digest());
 }
 
+// The latitudes of a grid, by its kind where that tells them: what Legendre tables are of
+std::string latitudes_name(const Grid& grid) {
+    std::ostringstream stream;
+    auto give_up = [&]() {
+        // We cannot make more assumptions on reusability for different grids
+        stream << "grid-" << hash(grid);
+    };
+
+    StructuredGrid structured(grid);
+    if (grid.projection()) {
+        give_up();
+    }
+    else if (GaussianGrid(grid)) {
+        // Same cache for any global Gaussian grid
+        stream << "GaussianN" << GaussianGrid(grid).N();
+    }
+    else if (RegularLonLatGrid(grid)) {
+        // Same cache for any global regular grid
+        auto g = RegularLonLatGrid(grid);
+
+        const double dy_2 = 90. / double(g.ny());
+        bool shifted_lat  = eckit::types::is_approximately_equal(g.y().front(), 90. - dy_2) &&
+                            eckit::types::is_approximately_equal(g.y().back(), -90. + dy_2);
+        bool standard_lat = eckit::types::is_approximately_equal(g.y().front(), 90.) &&
+                            eckit::types::is_approximately_equal(g.y().back(), -90.);
+
+        if (standard_lat) {
+            stream << "L"
+                   << "-ny" << g.ny();
+        }
+        else if (shifted_lat) {
+            stream << "S"
+                   << "-ny" << g.ny();
+        }
+        else {  // I don't think we get here, but just in case, give up
+            give_up();
+        }
+    }
+    else if (RegularGrid(grid) && structured.yspace().type() == "linear") {
+        RectangularDomain domain(grid.domain());
+        ATLAS_ASSERT(domain);
+        stream << "Regional";
+        stream << "-south" << domain.ymin();
+        stream << "-north" << domain.ymax();
+        stream << "-ny" << structured.ny();
+    }
+    else {  // It gets too complicated, so let's not be smart
+        give_up();
+    }
+
+    return stream.str();
+}
+
 }  // namespace
 
+// What the FFT wisdom of a grid's transforms is of, none if the FFT has no wisdom: the FFT and its precision, the
+// lengths of the grid's rows (one plan for each), and the library that measured the plans
+std::string LegendreCacheCreatorMP::wisdom_name() const {
+    if (not TransMP::Fourier::has_wisdom(config_)) {
+        return {};
+    }
+
+    eckit::MD5 rows;
+    if (const StructuredGrid structured(grid_); structured) {
+        for (const idx_t nx : structured.nx()) {
+            rows.add(static_cast<long>(nx));
+        }
+    }
+
+    // (as the library names itself, of characters for a file name)
+    const std::string backend = TransMP::Fourier::backend_name(config_);
+    std::string library       = linalg::fft::wisdom_library(backend);
+    for (char& c : library) {
+        if (not std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-') {
+            c = '_';
+        }
+    }
+
+    return backend + (TransMP::Fourier::fp32(config_) ? "-fp32" : "-fp64") + "-rows" + truncate(rows.digest()) + "-" +
+           library;
+}
+
+// A cache is named by what it holds, to be found again by every transform it serves and by no other:
+//
+// 1. Legendre tables ("legendre" "table"). They are of the truncation, of the grid's latitudes (the lengths of its
+//    rows do not matter: octahedral, classic and regular Gaussian grids of one N share them) and of their precision
+//    ("legendre_precision"): "mp-T<truncation>-<latitudes>-OPT<hash of the options>"
+//
+// 2. FFT wisdom, of an FFT with measured plans ("fft" "fftw-measure"). It is of the lengths of the grid's rows, of
+//    the precision of the FFTs ("fft_precision") and of the FFTW library that measured the plans (which refuses the
+//    wisdom of another). It is not of the truncation, nor of anything of the Legendre transforms, so without tables
+//    (the default: polynomials on the fly) one cache serves every truncation transformed to a grid, in either
+//    direction: "mp-<fft>-<precision>-rows<hash of the lengths>-<library>"
+//
+// 3. Both, in one file, found again only by what both are of: named as 1., the hash also of what 2. is named by
+//
+// Nothing cached (see cacheable) is named as 1. Options not above change no cache: the polar cutoff and the choice of
+// products are applied by the transform, to the same tables.
 std::string LegendreCacheCreatorMP::uid() const {
     if (unique_identifier_.empty()) {
+        const std::string wisdom = wisdom_name();
+
+        // (without tables, a cache is the wisdom)
+        const bool wisdom_only = not with_tables(config_) && cacheable();
+
         std::ostringstream stream;
-        auto give_up = [&]() {
-            // We cannot make more assumptions on reusability for different grids
-            stream << "grid-" << hash(grid_);
-        };
-        stream << "mp-T" << truncation_ << "-";
-        StructuredGrid structured(grid_);
-        if (grid_.projection()) {
-            give_up();
+        if (wisdom_only) {
+            stream << "mp-" << wisdom;
         }
-        else if (GaussianGrid(grid_)) {
-            // Same cache for any global Gaussian grid
-            stream << "GaussianN" << GaussianGrid(grid_).N();
+        else {
+            stream << "mp-T" << truncation_ << "-" << latitudes_name(grid_) << "-OPT" << hash(config_, wisdom);
         }
-        else if (RegularLonLatGrid(grid_)) {
-            // Same cache for any global regular grid
-            auto g = RegularLonLatGrid(grid_);
 
-            const double dy_2 = 90. / double(g.ny());
-            bool shifted_lat  = eckit::types::is_approximately_equal(g.y().front(), 90. - dy_2) &&
-                                eckit::types::is_approximately_equal(g.y().back(), -90. + dy_2);
-            bool standard_lat = eckit::types::is_approximately_equal(g.y().front(), 90.) &&
-                                eckit::types::is_approximately_equal(g.y().back(), -90.);
-
-            if (standard_lat) {
-                stream << "L"
-                       << "-ny" << g.ny();
-            }
-            else if (shifted_lat) {
-                stream << "S"
-                       << "-ny" << g.ny();
-            }
-            else {  // I don't think we get here, but just in case, give up
-                give_up();
-            }
-        }
-        else if (RegularGrid(grid_) && structured.yspace().type() == "linear") {
-            RectangularDomain domain(grid_.domain());
-            ATLAS_ASSERT(domain);
-            stream << "Regional";
-            stream << "-south" << domain.ymin();
-            stream << "-north" << domain.ymax();
-            stream << "-ny" << structured.ny();
-        }
-        else {  // It gets too complicated, so let's not be smart
-            give_up();
-        }
-        std::string fft_with_wisdom;
-        if (TransMP::Fourier::has_wisdom(config_)) {
-            // (wisdom is of a precision, and of the lengths of the rows, which the names above do not tell apart:
-            // octahedral, classic and regular Gaussian grids of one N, regular grids of other longitudes)
-            eckit::MD5 rows;
-            if (structured) {
-                for (const idx_t nx : structured.nx()) {
-                    rows.add(static_cast<long>(nx));
-                }
-            }
-            fft_with_wisdom = TransMP::Fourier::backend_name(config_) +
-                              (TransMP::Fourier::fp32(config_) ? "-fp32-" : "-") + truncate(rows.digest());
-        }
-        stream << "-OPT" << hash(config_, fft_with_wisdom);
         unique_identifier_ = stream.str();
     }
     return unique_identifier_;
