@@ -22,8 +22,8 @@ namespace atlas::linalg {
 /// then be in one build, each a backend to choose from at run time.
 ///
 /// The transforms are those of linalg::FFTW (unnormalised, out of place), except that the input of c2r is preserved.
-/// Descriptors (MKL's plans) are made on first use and kept, per transform; making them costs little, so there is no
-/// wisdom of them.
+/// Descriptors (MKL's plans) are made on first use and kept, per transform, by the process: every MKL shares them, as
+/// linalg::FFTW shares its plans. Making them costs little next to measuring plans, so there is no wisdom of them.
 ///
 /// Only in builds with MKL's FFTs (ATLAS_HAVE_MKL_FFT), where fft::create makes it: elsewhere this is not constructed.
 class MKL : public FFT {
@@ -34,8 +34,8 @@ public:
     }
     const std::string& type() const override { return static_type(); }
 
-    MKL();
-    ~MKL() override;
+    /// The descriptors made by the process so far (0 without MKL's FFTs)
+    static size_t descriptors_made();
 
 private:
     void do_plan_inverse_c2r_many(size_t howmany, size_t size_in, size_t size_out, size_t dist_in, size_t dist_out,
@@ -59,9 +59,6 @@ private:
                                   std::complex<float>* out) const override;
     void do_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in,
                              std::complex<float>* out) const override;
-
-    struct Descriptors;
-    const std::unique_ptr<Descriptors> descriptors_;
 };
 
 }  // namespace atlas::linalg

@@ -18,6 +18,7 @@
 #if ATLAS_HAVE_MKL_FFT
 
 #include <map>
+#include <memory>
 #include <mutex>
 #include <tuple>
 
@@ -97,41 +98,57 @@ Transform forward(size_t howmany, size_t size_in, size_t dist_in, size_t dist_ou
 
 // --------------------------------------------------------------------------------------------------------------------
 
-// The descriptors this has used, made on first use; a committed descriptor computes on several threads at once
-struct MKL::Descriptors {
-    DFTI_DESCRIPTOR_HANDLE get(const Transform& t) {
-        const Key key(t.fp32, t.inverse, t.n, t.howmany, t.dist_in, t.dist_out);
-        std::lock_guard lock(mutex);
-        auto it = descriptors.find(key);
-        if (it == descriptors.end()) {
-            it = descriptors.emplace(key, std::make_unique<Descriptor>(t)).first;
-        }
-        return it->second->handle;
-    }
+namespace {
 
+// The descriptors of the process, made on first use and shared by every MKL: a program that makes many of them (as
+// one for each spectral transform) makes each descriptor once. A committed descriptor computes on several threads at
+// once. Never destroyed: descriptors can be freed with static objects, at exit
+struct Descriptors {
     std::map<Key, std::unique_ptr<Descriptor>> descriptors;
     std::mutex mutex;  // protects descriptors
 };
 
-MKL::MKL(): descriptors_(new Descriptors) {}
+Descriptors& descriptors() {
+    static auto* instance = new Descriptors;
+    return *instance;
+}
 
-MKL::~MKL() = default;
+DFTI_DESCRIPTOR_HANDLE descriptor(const Transform& t) {
+    const Key key(t.fp32, t.inverse, t.n, t.howmany, t.dist_in, t.dist_out);
+
+    auto& all = descriptors();
+    std::lock_guard lock(all.mutex);
+
+    auto it = all.descriptors.find(key);
+    if (it == all.descriptors.end()) {
+        it = all.descriptors.emplace(key, std::make_unique<Descriptor>(t)).first;
+    }
+    return it->second->handle;
+}
+
+}  // namespace
+
+size_t MKL::descriptors_made() {
+    auto& all = descriptors();
+    std::lock_guard lock(all.mutex);
+    return all.descriptors.size();
+}
 
 // --------------------------------------------------------------------------------------------------------------------
 
 void MKL::do_plan_inverse_c2r(size_t size_out, std::complex<double>* /*in*/, double* /*out*/) const {
-    descriptors_->get(inverse(1, size_out, size_out / 2 + 1, size_out));
+    descriptor(inverse(1, size_out, size_out / 2 + 1, size_out));
 }
 
 void MKL::do_plan_inverse_c2r_many(size_t howmany, size_t /*size_in*/, size_t size_out, size_t dist_in,
                                    size_t dist_out, std::complex<double>* /*in*/, double* /*out*/) const {
-    descriptors_->get(inverse(howmany, size_out, dist_in, dist_out));
+    descriptor(inverse(howmany, size_out, dist_in, dist_out));
 }
 
 void MKL::do_inverse_c2r(size_t size_out, std::complex<double>* in, double* out) const {
     ATLAS_TRACE("MKL::inverse_c2r");
     const fft::VendorTraps untrapped;
-    check(DftiComputeBackward(descriptors_->get(inverse(1, size_out, size_out / 2 + 1, size_out)), in, out),
+    check(DftiComputeBackward(descriptor(inverse(1, size_out, size_out / 2 + 1, size_out)), in, out),
           "DftiComputeBackward");
 }
 
@@ -139,23 +156,23 @@ void MKL::do_inverse_c2r_many(size_t howmany, size_t /*size_in*/, size_t size_ou
                               std::complex<double>* in, double* out) const {
     ATLAS_TRACE("MKL::inverse_c2r");
     const fft::VendorTraps untrapped;
-    check(DftiComputeBackward(descriptors_->get(inverse(howmany, size_out, dist_in, dist_out)), in, out),
+    check(DftiComputeBackward(descriptor(inverse(howmany, size_out, dist_in, dist_out)), in, out),
           "DftiComputeBackward");
 }
 
 void MKL::do_plan_forward_r2c(size_t size_in, double* /*in*/, std::complex<double>* /*out*/) const {
-    descriptors_->get(forward(1, size_in, size_in, size_in / 2 + 1));
+    descriptor(forward(1, size_in, size_in, size_in / 2 + 1));
 }
 
 void MKL::do_plan_forward_r2c_many(size_t howmany, size_t size_in, size_t /*size_out*/, size_t dist_in,
                                    size_t dist_out, double* /*in*/, std::complex<double>* /*out*/) const {
-    descriptors_->get(forward(howmany, size_in, dist_in, dist_out));
+    descriptor(forward(howmany, size_in, dist_in, dist_out));
 }
 
 void MKL::do_forward_r2c(size_t size_in, double* in, std::complex<double>* out) const {
     ATLAS_TRACE("MKL::forward_r2c");
     const fft::VendorTraps untrapped;
-    check(DftiComputeForward(descriptors_->get(forward(1, size_in, size_in, size_in / 2 + 1)), in, out),
+    check(DftiComputeForward(descriptor(forward(1, size_in, size_in, size_in / 2 + 1)), in, out),
           "DftiComputeForward");
 }
 
@@ -163,34 +180,44 @@ void MKL::do_forward_r2c_many(size_t howmany, size_t size_in, size_t /*size_out*
                               double* in, std::complex<double>* out) const {
     ATLAS_TRACE("MKL::forward_r2c");
     const fft::VendorTraps untrapped;
-    check(DftiComputeForward(descriptors_->get(forward(howmany, size_in, dist_in, dist_out)), in, out),
+    check(DftiComputeForward(descriptor(forward(howmany, size_in, dist_in, dist_out)), in, out),
           "DftiComputeForward");
 }
 
 void MKL::do_plan_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out,
                                    std::complex<float>* /*in*/, float* /*out*/) const {
-    descriptors_->get(inverse(howmany, size_out, dist_in, dist_out, true));
+    descriptor(inverse(howmany, size_out, dist_in, dist_out, true));
 }
 
 void MKL::do_inverse_c2r_many(size_t howmany, size_t size_out, size_t dist_in, size_t dist_out,
                               std::complex<float>* in, float* out) const {
     ATLAS_TRACE("MKL::inverse_c2r");
     const fft::VendorTraps untrapped;
-    check(DftiComputeBackward(descriptors_->get(inverse(howmany, size_out, dist_in, dist_out, true)), in, out),
+    check(DftiComputeBackward(descriptor(inverse(howmany, size_out, dist_in, dist_out, true)), in, out),
           "DftiComputeBackward");
 }
 
 void MKL::do_plan_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* /*in*/,
                                    std::complex<float>* /*out*/) const {
-    descriptors_->get(forward(howmany, size_in, dist_in, dist_out, true));
+    descriptor(forward(howmany, size_in, dist_in, dist_out, true));
 }
 
 void MKL::do_forward_r2c_many(size_t howmany, size_t size_in, size_t dist_in, size_t dist_out, float* in,
                               std::complex<float>* out) const {
     ATLAS_TRACE("MKL::forward_r2c");
     const fft::VendorTraps untrapped;
-    check(DftiComputeForward(descriptors_->get(forward(howmany, size_in, dist_in, dist_out, true)), in, out),
+    check(DftiComputeForward(descriptor(forward(howmany, size_in, dist_in, dist_out, true)), in, out),
           "DftiComputeForward");
+}
+
+}  // namespace atlas::linalg
+
+#else
+
+namespace atlas::linalg {
+
+size_t MKL::descriptors_made() {
+    return 0;
 }
 
 }  // namespace atlas::linalg

@@ -25,6 +25,7 @@
 #include "atlas/library.h"
 #include "atlas/linalg/fft.h"
 #include "atlas/linalg/fft/FFTWMeasure.h"
+#include "atlas/linalg/fft/MKL.h"
 
 #include "tests/AtlasTestEnvironment.h"
 
@@ -34,6 +35,7 @@ namespace test {
 using linalg::FFT;
 using linalg::FFTW;
 using linalg::FFTWMeasure;
+using linalg::MKL;
 namespace fft = linalg::fft;
 
 namespace {
@@ -387,6 +389,19 @@ CASE("fftw-estimate: plans are estimated, once for the process") {
     transform(*fft::create("fftw-estimate"));
     EXPECT(FFTW::planned().estimated == before.estimated + 4);
     EXPECT(FFTW::planned().measured == before.measured);
+}
+
+CASE("mkl: descriptors are made once for the process") {
+    if (not fft::available("mkl")) {
+        return;
+    }
+
+    transform(*fft::create("mkl"));
+    const auto made = MKL::descriptors_made();
+    EXPECT(made > 0);
+
+    transform(*fft::create("mkl"));
+    EXPECT(MKL::descriptors_made() == made);
 }
 
 CASE("FFTW: transforms in place are not supported") {
