@@ -50,7 +50,7 @@ public:
         bool export_cache;           // the cache, in memory (see exported)
         std::string wisdom;          // FFT wisdom to cache (see TransMPCache.h)
         LegendreOnTheFly::Options otf;  // fused products, and the instruction set of all kernels
-        int otf_blas_rows{16};       // the fewest rows multiplied by BLAS in fp64 (if available)
+        int otf_blas_rows{18};       // the fewest rows multiplied by BLAS (if available): more than 8 fields
         int otf_tile{32};            // latitudes per tile (BLAS)
     };
 

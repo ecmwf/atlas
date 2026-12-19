@@ -196,8 +196,8 @@ public:
 
 private:
     // Generating the polynomials fused with their products is fastest for few rows; for more, tiles of them
-    // multiplied by BLAS are: from blas_rows_ rows in fp64, half as many in fp32, where BLAS multiplies at twice the
-    // rate (AMD Rome, T1279: BLAS 1.1x fused at 8 and 12 rows)
+    // multiplied by BLAS are: from blas_rows_ rows, in either precision (the fused products compute in fp64, so
+    // below that "legendre_precision" "fp32" gains nothing: it is "matrix_multiply" "blas" that gains from it there)
     bool blas(int nrows_max) const {
         switch (matrix_multiply_) {
             case MatrixMultiply::blas:
@@ -205,7 +205,7 @@ private:
             case MatrixMultiply::builtin_kernel:
                 return false;
             default:
-                return ATLAS_HAVE_BLAS && nrows_max >= (std::is_same_v<Value, float> ? blas_rows_ / 2 : blas_rows_);
+                return ATLAS_HAVE_BLAS && nrows_max >= blas_rows_;
         }
     }
 

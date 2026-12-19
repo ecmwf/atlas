@@ -136,10 +136,10 @@ TransMP::Legendre::Options TransMP::Legendre::options(const eckit::Configuration
     // Tuning of the products on the fly, from the environment (defaults measured on AMD Rome at T1279):
     // - fused with the generation of the polynomials, in registers: rows in blocks of _OTF_BLOCK (4) by 4 x _OTF_NV
     //   latitudes (4 with AVX2, otherwise 4 for one row and 2 for more);
-    // - from _OTF_BLAS rows (16, where fused is as fast as BLAS; half as many if BLAS multiplies in fp32), tiles of
-    //   _OTF_TILE latitudes (32) multiplied by BLAS GEMM
-    // Where BLAS multiplies slower than it does there, _OTF_BLAS is to be raised: with MKL on AMD processors the
-    // fused products are still 1.3x faster than dgemm at 16 rows (sgemm is as fast as expected)
+    // - from _OTF_BLAS rows (18: more than 8 fields), tiles of _OTF_TILE latitudes (32) multiplied by BLAS GEMM.
+    //   Up to 8 fields the fused products are as fast as dgemm or faster on one thread, and faster on several (BLAS
+    //   called from many threads scales less, OpenBLAS much less). sgemm is faster from 4 to 8 fields on one thread
+    //   (1.1x to 1.4x), which "matrix_multiply" "blas" gives; fewer fields are faster fused in either precision
     options.otf_blas_rows       = tuning("ATLAS_TRANS_MP_OTF_BLAS", options.otf_blas_rows);
     options.otf_tile            = std::max(1, tuning("ATLAS_TRANS_MP_OTF_TILE", options.otf_tile));
     options.otf.rows            = tuning("ATLAS_TRANS_MP_OTF_BLOCK", options.otf.rows);
