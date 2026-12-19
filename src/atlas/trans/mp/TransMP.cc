@@ -1,0 +1,156 @@
+/*
+ * (C) Copyright 2013 ECMWF.
+ *
+ * This software is licensed under the terms of the Apache Licence Version 2.0
+ * which can be obtained at http://www.apache.org/licenses/LICENSE-2.0.
+ * In applying this licence, ECMWF does not waive the privileges and immunities
+ * granted to it by virtue of its status as an intergovernmental organisation
+ * nor does it submit to any jurisdiction.
+ */
+
+#include "atlas/trans/mp/TransMP.h"
+
+#include <string>
+
+#include "eckit/log/Bytes.h"
+
+#include "atlas/domain.h"
+#include "atlas/grid/Iterator.h"
+#include "atlas/grid/StructuredGrid.h"
+#include "atlas/parallel/mpi/mpi.h"
+#include "atlas/runtime/Exception.h"
+#include "atlas/runtime/Log.h"
+#include "atlas/runtime/Trace.h"
+#include "atlas/trans/VorDivToUV.h"
+#include "atlas/trans/detail/TransFactory.h"
+#include "atlas/trans/local/VorDivToUVLocal.h"
+#include "atlas/trans/mp/TransMPCache.h"
+#include "atlas/trans/mp/TransMPDetail.h"
+#include "atlas/trans/mp/TransMPFourier.h"
+#include "atlas/trans/mp/TransMPGeometry.h"
+#include "atlas/trans/mp/TransMPLegendre.h"
+#include "atlas/trans/mp/TransMPUnstructured.h"
+#include "atlas/trans/mp/TransMPRegional.h"
+#include "atlas/trans/mp/TransMPVorDiv.h"
+#include "atlas/util/Constants.h"
+
+namespace atlas {
+namespace trans::mp {
+
+using namespace detail;
+
+namespace {
+static TransBuilderGrid<TransMP> builder("mp", "mp");
+
+// Spectral vorticity/divergence to U/V is shared with "local" (cheap, O(T^2)), registered under "mp" so that clients
+// selecting a backend by name (e.g. MIR) find it
+static VorDivToUVBuilder<VorDivToUVLocal> vordiv_to_uv_builder("mp");
+
+TransMP::Precision legendre_precision(const eckit::Configuration& config) {
+    const auto value = config.getString("legendre_precision", "fp64");
+    if (value == "fp64") {
+        return TransMP::Precision::fp64;
+    }
+    if (value == "fp32") {
+        return TransMP::Precision::fp32;
+    }
+    ATLAS_THROW_EXCEPTION("TransMP: legendre_precision \"" << value << "\" is not one of the supported: fp64, fp32");
+}
+
+}  // namespace
+
+// --------------------------------------------------------------------------------------------------------------------
+
+TransMP::TransMP(const Cache& cache, const Grid& grid, const Domain& domain, const long truncation,
+                 const eckit::Configuration& config):
+    // the spectral function space's undistributed layout (all coefficients on the task), which it names "local"
+    spectral_(static_cast<int>(truncation), util::Config("backend", "local")),
+    grid_(grid, domain),
+    truncation_(static_cast<int>(truncation)),
+    cache_(cache),
+    precision_(mp::legendre_precision(config)),
+    warning_(config.getInt("warning", 1)) {
+    ATLAS_TRACE("TransMP constructor");
+    ATLAS_ASSERT_MSG(truncation_ > 0, "TransMP: truncation " + std::to_string(truncation_) + " is not > 0");
+
+    // (the options of every part are validated, whichever the grid)
+    const CacheContents contents(cache.legendre());
+    auto fft              = Fourier::backend(config);
+    auto legendre_options = Legendre::options(config, contents.tables != nullptr);
+    regional_             = std::make_unique<Regional>(*this, config);
+    vordiv_               = std::make_unique<VorDiv>(truncation_);
+
+    if (mpi::size() > 1) {
+        ATLAS_THROW_EXCEPTION("TransMP: one MPI task only");
+    }
+
+    structured_ = StructuredGrid(grid_);
+    if (not structured_ || grid_.projection()) {
+        unstructured_ = std::make_unique<Unstructured>(grid_, truncation_, config.getBool("precompute", false),
+                                                       warning());
+        if (not legendre_options.write.empty()) {
+            throw_NotImplemented(
+                "Caching for unstructured grids or structured grids with projections not yet implemented", Here());
+        }
+        return;
+    }
+
+    // (the FFTs first: the wisdom of their plans, if any, goes into the cache written or exported with the tables)
+    geometry_ = std::make_unique<Geometry>(grid, domain, grid_, truncation_);
+    fourier_  = std::make_unique<Fourier>(grid_, *geometry_, truncation_, std::move(fft), Fourier::fp32(config),
+                                          contents.wisdom);
+    if (legendre_options.export_cache || not legendre_options.write.empty()) {
+        legendre_options.wisdom = fourier_->wisdom();
+    }
+    legendre_ = std::make_unique<Legendre>(*geometry_, truncation_, precision_, contents, legendre_options);
+
+    Log::debug() << "TransMP set up with:\n"
+                 << " - grid: " << grid.name() << '\n'
+                 << " - truncation: " << truncation_ << '\n';
+    if (not domain.global()) {
+        Log::debug() << " - domain: " << domain << '\n';
+    }
+    if (GlobalDomain(domain)) {
+        if (GlobalDomain(domain).west() != 0.) {
+            Log::debug() << " - global domain with modified west: " << GlobalDomain(domain).west() << '\n';
+        }
+    }
+    Log::debug() << " - fft: " << fourier_->backend() << '\n'
+                 << " - matrix_multiply: " << config.getString("matrix_multiply", "auto") << '\n'
+                 << " - legendre_cache: " << std::boolalpha << (cache.legendre().data() != nullptr) << " (tables "
+                 << (contents.tables != nullptr) << ", FFT wisdom " << (contents.wisdom != nullptr) << ")\n"
+                 << " - legendre: " << (legendre_->on_the_fly() ? "on-the-fly" : "table") << '\n'
+                 << " - simd: " << to_string(legendre_options.otf.instruction_set) << std::endl;
+}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+TransMP::TransMP(const Grid& grid, const long truncation, const eckit::Configuration& config):
+    TransMP(Cache(), grid, grid.domain(), truncation, config) {}
+
+TransMP::TransMP(const Grid& grid, const Domain& domain, const long truncation, const eckit::Configuration& config):
+    TransMP(Cache(), grid, domain, truncation, config) {}
+
+TransMP::TransMP(const Cache& cache, const Grid& grid, const long truncation, const eckit::Configuration& config):
+    TransMP(cache, grid, grid.domain(), truncation, config) {}
+
+// --------------------------------------------------------------------------------------------------------------------
+
+TransMP::~TransMP() = default;
+
+// --------------------------------------------------------------------------------------------------------------------
+
+const functionspace::Spectral& TransMP::spectral() const {
+    return spectral_;
+}
+
+bool TransMP::warning() const {
+    return warning_ > 0 && grid_.size() >= warning_;
+}
+
+Cache TransMP::export_legendre() const {
+    return legendre_ ? legendre_->exported() : Cache();
+}
+
+}  // namespace trans::mp
+}  // namespace atlas

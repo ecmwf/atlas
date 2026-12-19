@@ -24,11 +24,16 @@
 #include "atlas/trans/ifs/LegendreCacheCreatorIFS.h"
 #endif
 #include "atlas/trans/local/LegendreCacheCreatorLocal.h"
+#include "atlas/trans/mp/LegendreCacheCreatorMP.h"
 
 namespace atlas {
 namespace trans {
 
 LegendreCacheCreatorImpl::~LegendreCacheCreatorImpl() = default;
+
+bool LegendreCacheCreatorImpl::cacheable() const {
+    return supported();
+}
 
 namespace {
 
@@ -52,6 +57,7 @@ struct force_link {
         load_builder<LegendreCacheCreatorIFS>();
 #endif
         load_builder<LegendreCacheCreatorLocal>();
+        load_builder<mp::LegendreCacheCreatorMP>();
     }
 };
 
@@ -138,6 +144,10 @@ LegendreCacheCreator::LegendreCacheCreator(const Grid& grid, int truncation, con
 
 bool LegendreCacheCreator::supported() const {
     return get()->supported();
+}
+
+bool LegendreCacheCreator::cacheable() const {
+    return get()->cacheable();
 }
 
 std::string LegendreCacheCreator::uid() const {

@@ -388,6 +388,10 @@ bool import_wisdom(const std::string&) {
 
 #endif
 
+std::string version() {
+    return fftw_version;
+}
+
 }  // namespace atlas::linalg::fftw
 
 #else
@@ -408,6 +412,10 @@ std::string wisdom() {
 
 bool import_wisdom(const std::string&) {
     return false;
+}
+
+std::string version() {
+    return {};
 }
 
 // (for the backends' classes to compile)
