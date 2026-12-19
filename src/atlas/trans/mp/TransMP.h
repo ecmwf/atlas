@@ -58,9 +58,9 @@ struct SpectralFields;
 /// - "legendre": "on-the-fly" (default, unless given a Legendre cache with tables) or "table" (default given such a
 ///   cache; without one the tables are computed). On the fly the polynomials are generated per zonal wavenumber as
 ///   they are multiplied (see LegendreOnTheFly): no memory nor cache for them, and faster than tables for few fields
-/// - "matrix_multiply": the Legendre products, "auto" (default: the built-in kernels for few fields, where the
-///   products are memory-bound, BLAS GEMM beyond; without BLAS, the kernels), "builtin-kernel" or "blas" (requires
-///   atlas with BLAS)
+/// - "matrix_multiply": the Legendre products, "auto" (default: the built-in kernels up to 8 fields, BLAS GEMM for
+///   more; without BLAS, the kernels), "builtin-kernel" or "blas" (requires atlas with BLAS). The kernels compute in
+///   fp64: "legendre_precision" "fp32" is faster where BLAS multiplies, so for more than 8 fields, or with "blas"
 /// - "polar_cutoff": polar latitudes skipped, per zonal wavenumber, where its Legendre polynomials are all below a
 ///   threshold: "auto" (default, see Legendre::cut_negligible_latitudes), "off", or the threshold (a number >= 0, 0
 ///   as "off")
@@ -89,7 +89,8 @@ struct SpectralFields;
 /// Threads. A transform uses the threads of OpenMP (OMP_NUM_THREADS; one in builds without OpenMP): zonal wavenumbers
 /// in the Legendre transforms, and blocks of latitudes in the Fourier transforms, are shared between them, each
 /// writing its own part of the result. Results do not depend on the number of threads. BLAS is to run on one thread
-/// (as OPENBLAS_NUM_THREADS=1), not to compete with them.
+/// (as OPENBLAS_NUM_THREADS=1), not to compete with them. The number of threads is the caller's choice: the larger
+/// the truncation the more are of use (measured: 8 at T159, 16 at T319, 32 at T639), and more than that is slower.
 /// One transform can also be used by several threads at once: transforms keep no state between calls, their workspace
 /// is per call and per thread, and they copy no atlas handles (whose reference counts are not thread-safe).
 ///

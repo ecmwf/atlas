@@ -178,6 +178,12 @@ std::string LegendreCacheCreatorMP::wisdom_name() const {
 //    (the default: polynomials on the fly) one cache serves every truncation transformed to a grid, in either
 //    direction: "mp-<fft>-<precision>-rows<hash of the lengths>-<library>"
 //
+//    A plan is in fact of the length of one row (its direction and precision), not of the grid: rows of one length
+//    in two grids have the same plan (those of O640 are all among those of O1280), and where a row starts in
+//    longitude does not matter (that is applied to the coefficients, not by the FFT). Naming by the set of lengths,
+//    so by the grid, is a compromise with the caller's cache (as MIR's), which makes a file once under a name and
+//    never updates it: wisdom kept by length would be one file that grows as grids are met.
+//
 // 3. Both, in one file, found again only by what both are of: named as 1., the hash also of what 2. is named by
 //
 // Nothing cached (see cacheable) is named as 1. Options not above change no cache: the polar cutoff and the choice of
