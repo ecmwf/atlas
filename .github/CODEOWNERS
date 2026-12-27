@@ -5,4 +5,5 @@
 /.ci/ @mcocdawc @pmaciel @wdeconinck
 /CODEOWNERS @mcocdawc @pmaciel @wdeconinck
 /docs/CODEOWNERS @mcocdawc @pmaciel @wdeconinck
+/.pre-commit-config.yaml @mcocdawc @pmaciel @wdeconinck
 # END org baseline
