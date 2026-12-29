@@ -58,6 +58,10 @@ void forget();
 std::string wisdom();
 bool import_wisdom(const std::string&);
 
+/// The FFTW library of the build, as it names itself (as "fftw-3.3.10-sse2-avx"): wisdom is of the library that
+/// measured the plans. Empty without FFTW
+std::string version();
+
 /// The plans a backend has used, of those of the process.
 ///
 /// The process keeps every plan made, for whichever backend comes to need it: a client setting up a transform for

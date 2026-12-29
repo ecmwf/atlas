@@ -218,7 +218,7 @@ int Tool::execute(const Args& args) {
             auto fftw_wisdom_file =
                             eckit::PathName(atlas::Library::instance().cachePath() + "/"+type+"_fftw_wisdom");
             trans::LegendreCacheCreator cache_creator(grid, truncation, option::type(type));
-            if (cache_creator.supported()) {
+            if (cache_creator.cacheable()) {
                 auto cachefile =
                     eckit::PathName(atlas::Library::instance().cachePath() + "/leg_" + cache_creator.uid() + ".bin");
                 if (not cachefile.exists()) {

@@ -201,6 +201,18 @@ void Trans::invtrans(const int nb_vordiv_fields, const double vorticity_spectra[
     get()->invtrans(nb_vordiv_fields, vorticity_spectra, divergence_spectra, gp_fields, options(config));
 }
 
+void Trans::invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], double* const gp_fields[],
+                     const eckit::Configuration& config) const {
+    get()->invtrans(nb_scalar_fields, scalar_spectra, gp_fields, options(config));
+}
+
+void Trans::invtrans(const int nb_scalar_fields, const double* const scalar_spectra[], const int nb_vordiv_fields,
+                     const double* const vorticity_spectra[], const double* const divergence_spectra[],
+                     double* const gp_fields[], const eckit::Configuration& config) const {
+    get()->invtrans(nb_scalar_fields, scalar_spectra, nb_vordiv_fields, vorticity_spectra, divergence_spectra,
+                    gp_fields, options(config));
+}
+
 /*!
  * @brief invtrans_adj
  * @param nb_scalar_fields
@@ -253,6 +265,18 @@ void Trans::dirtrans(const int nb_fields, const double scalar_fields[], double s
 void Trans::dirtrans(const int nb_fields, const double wind_fields[], double vorticity_spectra[],
                      double divergence_spectra[], const eckit::Configuration& config) const {
     get()->dirtrans(nb_fields, wind_fields, vorticity_spectra, divergence_spectra, options(config));
+}
+
+void Trans::dirtrans(const int nb_scalar_fields, const double* const gp_fields[], double* const scalar_spectra[],
+                     const eckit::Configuration& config) const {
+    get()->dirtrans(nb_scalar_fields, gp_fields, scalar_spectra, options(config));
+}
+
+void Trans::dirtrans(const int nb_scalar_fields, const int nb_vordiv_fields, const double* const gp_fields[],
+                     double* const scalar_spectra[], double* const vorticity_spectra[],
+                     double* const divergence_spectra[], const eckit::Configuration& config) const {
+    get()->dirtrans(nb_scalar_fields, nb_vordiv_fields, gp_fields, scalar_spectra, vorticity_spectra,
+                    divergence_spectra, options(config));
 }
 
 }  // namespace trans

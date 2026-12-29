@@ -617,6 +617,36 @@ trans/local/VorDivToUVLocal.h
 trans/local/VorDivToUVLocal.cc
 trans/local/LegendreCacheCreatorLocal.h
 trans/local/LegendreCacheCreatorLocal.cc
+trans/mp/TransMP.h
+trans/mp/TransMP.cc
+trans/mp/TransMPCache.h
+trans/mp/TransMPCache.cc
+trans/mp/TransMPDetail.h
+trans/mp/TransMPDirect.cc
+trans/mp/TransMPFourier.h
+trans/mp/TransMPFourier.cc
+trans/mp/TransMPGeometry.h
+trans/mp/TransMPGeometry.cc
+trans/mp/TransMPInverse.cc
+trans/mp/TransMPLegendre.h
+trans/mp/TransMPLegendre.cc
+trans/mp/TransMPRegional.h
+trans/mp/TransMPRegional.cc
+trans/mp/TransMPUnstructured.h
+trans/mp/TransMPUnstructured.cc
+trans/mp/TransMPVorDiv.h
+trans/mp/TransMPVorDiv.cc
+trans/mp/LegendrePolynomialsMP.h
+trans/mp/LegendrePolynomialsMP.cc
+trans/mp/LegendreOnTheFlyMP.h
+trans/mp/LegendreOnTheFlyMP.cc
+trans/mp/LegendreProductsMP.h
+trans/mp/LegendreProductsMP.cc
+trans/mp/LegendreSourceMP.h
+trans/mp/LegendreSourceMP.cc
+trans/mp/SimdMP.h
+trans/mp/LegendreCacheCreatorMP.h
+trans/mp/LegendreCacheCreatorMP.cc
 trans/detail/TransFactory.h
 trans/detail/TransFactory.cc
 trans/detail/TransImpl.h
@@ -1044,6 +1074,8 @@ ecbuild_add_library( TARGET atlas
     ${FFTW_LIBRARIES}
     ${FFTW_THREADS_LIBRARIES}
     ${FFTW_SINGLE_LIBRARIES}
+    ${ATLAS_BLAS_LIBRARIES}
+    ${ATLAS_MKL_FFT_LIBRARIES}
     ${ATLAS_MKL_FFT_LIBRARIES}
     ${PROJ_LIBRARIES}
     ${QHULL_LIBRARIES}

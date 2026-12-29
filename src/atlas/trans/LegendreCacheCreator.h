@@ -44,6 +44,9 @@ public:
     virtual Cache create() const = 0;
 
     virtual size_t estimate() const = 0;
+
+    // (last, and not pure: added after the others, backends without it keep their behaviour)
+    virtual bool cacheable() const;
 };
 
 // ------------------------------------------------------------------
@@ -54,7 +57,15 @@ public:
     LegendreCacheCreator() = default;
     LegendreCacheCreator(const Grid&, int truncation, const eckit::Configuration& = util::NoConfig());
 
+    /// If the backend can create caches for this grid (if not: create() is not to be called, and transforms are set
+    /// up without a cache, each computing what a cache would hold)
     bool supported() const;
+
+    /// If a cache would hold anything for this grid, truncation and configuration: supported(), and something to
+    /// cache. If not, although supported() (e.g. "mp" computing its Legendre polynomials on the fly), transforms are
+    /// to be set up without a cache, at no cost (estimate() is 0); create() still makes a valid cache, holding nothing,
+    /// for callers that do not ask. Backends that do not say are cacheable where supported()
+    bool cacheable() const;
 
     std::string uid() const;
 

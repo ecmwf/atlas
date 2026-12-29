@@ -43,6 +43,10 @@ bool available(const std::string& name);
 /// If a backend (by name or alias) has wisdom of its plans (see linalg::FFT::wisdom)
 bool has_wisdom(const std::string& name);
 
+/// The library a backend's wisdom is of (as "fftw-3.3.10-sse2-avx"): wisdom is found again only by the library that
+/// measured the plans. Empty for backends without wisdom
+std::string wisdom_library(const std::string& name);
+
 /// If a backend (by name or alias) has transforms in single precision (fp32) in this build
 bool has_fp32(const std::string& name);
 

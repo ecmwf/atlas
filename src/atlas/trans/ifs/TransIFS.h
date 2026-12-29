@@ -97,6 +97,10 @@ public:
     virtual const Grid& grid() const override { return grid_; }
     virtual const functionspace::Spectral& spectral() const override;
 
+    // TransImpl's overloads for fields held separately (one pointer per field, by its default), not hidden
+    using TransImpl::dirtrans;
+    using TransImpl::invtrans;
+
     // pure virtual interface
 
     virtual void dirtrans(const Field& gpfield, Field& spfield,
