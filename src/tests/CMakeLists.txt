@@ -10,6 +10,8 @@ if( NOT DEFINED MPI_SLOTS )
   set( MPI_SLOTS 9999 )
 endif()
 
+include( ${atlas_SOURCE_DIR}/cmake/atlas_add_test.cmake )
+
 ######################################################
 # Compiler bugs force us to disable some tests
 
