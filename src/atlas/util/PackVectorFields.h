@@ -23,9 +23,15 @@ namespace util {
 ///          well as any present scalar fields, are added to the return-value
 ///          field set.
 ///          Note, a mutable @param packedFields field set can be supplied if
-///          one needs to guarantee the order of the packed fields
+///          one needs to guarantee the order of the packed fields.
+///          If @param copyData is false, newly created vector fields are
+///          allocated and given their component metadata, but component
+///          values are not copied (vector field data is left uninitialised).
+///          Use this when the packed fields will be fully overwritten before
+///          they are read or unpacked.
 FieldSet pack_vector_fields(const FieldSet& fields,
-                            FieldSet packedFields = FieldSet{});
+                            FieldSet packedFields = FieldSet{},
+                            bool copyData = true);
 
 /// @brief   Unpacks vector field into vector field components.
 ///

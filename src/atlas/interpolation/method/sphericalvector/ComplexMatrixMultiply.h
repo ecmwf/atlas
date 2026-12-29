@@ -13,6 +13,7 @@
 #include <sstream>
 #include <tuple>
 #include <type_traits>
+#include <vector>
 
 #include "atlas/array/ArrayView.h"
 #include "atlas/array/LocalView.h"
@@ -85,6 +86,33 @@ class ComplexMatrixMultiply {
     }
   }
 
+  /// @brief   Construct object from sparse matrices and a precomputed list of
+  ///          non-empty rows.
+  ///
+  /// @details Only rows listed in nonEmptyRows are visited during apply. This
+  ///          is only valid when the target is not initialised, as empty
+  ///          rows then leave the target unchanged. nonEmptyRows must outlive
+  ///          this object and should be generated with nonEmptyRows().
+  ComplexMatrixMultiply(const ComplexMatrix& complexWeights,
+                        const RealMatrix& realWeights,
+                        const std::vector<Index>& nonEmptyRows)
+      : ComplexMatrixMultiply(complexWeights, realWeights) {
+    static_assert(!InitialiseTarget,
+                  "Skipping empty rows requires InitialiseTarget == false");
+    nonEmptyRowsPtr_ = &nonEmptyRows;
+  }
+
+  /// @brief Return the indices of rows containing at least one entry.
+  static std::vector<Index> nonEmptyRows(const ComplexMatrix& weights) {
+    auto rows = std::vector<Index>{};
+    for (auto rowIndex = Index{0}; rowIndex < weights.rows(); ++rowIndex) {
+      if (weights.rowIter(rowIndex)) {
+        rows.push_back(rowIndex);
+      }
+    }
+    return rows;
+  }
+
   /// @brief   Apply complex matrix vector multiplication.
   ///
   /// @details Multiply weights by the elements in sourceView to give
@@ -112,8 +140,7 @@ class ComplexMatrixMultiply {
     // We could probably optimise contiguous arrays using
     // reinterpret_cast<std::complex<double>*>(view.data()). This is fine
     // according to the C++ standard!
-    atlas_omp_parallel_for(auto rowIndex = Index{0};
-                           rowIndex < complexWeightsPtr_->rows(); ++rowIndex) {
+    forEachRow([&](Index rowIndex) {
       auto targetSlice = sliceColumn(targetView, rowIndex);
       if constexpr (InitialiseTarget) {
         targetSlice.assign(0.);
@@ -126,15 +153,14 @@ class ComplexMatrixMultiply {
         const auto sourceSlice = sliceColumn(sourceView, colIndex);
         multiplyAdd(sourceSlice, targetSlice, complexWeight);
       }
-    }
+    });
   }
 
   /// @brief Apply 3-vector MatMul.
   template <typename Value, int Rank>
   void applyThreeVector(const array::ArrayView<const Value, Rank>& sourceView,
                         array::ArrayView<Value, Rank>& targetView) const {
-    atlas_omp_parallel_for(auto rowIndex = Index{0};
-                           rowIndex < complexWeightsPtr_->rows(); ++rowIndex) {
+    forEachRow([&](Index rowIndex) {
       auto targetSlice = sliceColumn(targetView, rowIndex);
       if constexpr (InitialiseTarget) {
         targetSlice.assign(0.);
@@ -147,6 +173,25 @@ class ComplexMatrixMultiply {
         const auto realWeight = realRowIter.value();
         const auto sourceSlice = sliceColumn(sourceView, colIndex);
         multiplyAdd(sourceSlice, targetSlice, complexWeight, realWeight);
+      }
+    });
+  }
+
+  /// @brief Apply rowFunctor to each row index, in parallel. Visits only the
+  ///        precomputed non-empty rows when available.
+  template <typename RowFunctor>
+  void forEachRow(const RowFunctor& rowFunctor) const {
+    if (nonEmptyRowsPtr_ != nullptr) {
+      const auto& rows = *nonEmptyRowsPtr_;
+      const auto nRows = static_cast<Index>(rows.size());
+      atlas_omp_parallel_for(auto i = Index{0}; i < nRows; ++i) {
+        rowFunctor(rows[i]);
+      }
+    } else {
+      const auto nRows = complexWeightsPtr_->rows();
+      atlas_omp_parallel_for(auto rowIndex = Index{0}; rowIndex < nRows;
+                             ++rowIndex) {
+        rowFunctor(rowIndex);
       }
     }
   }
@@ -209,6 +254,7 @@ class ComplexMatrixMultiply {
 
   const ComplexMatrix* complexWeightsPtr_{};
   const RealMatrix* realWeightsPtr_{};
+  const std::vector<Index>* nonEmptyRowsPtr_{};
 };
 
 }  // namespace detail
