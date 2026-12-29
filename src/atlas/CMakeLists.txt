@@ -753,9 +753,18 @@ linalg/dense/MatrixMultiply.tcc
 linalg/dense/MatrixMultiply_EckitLinalg.h
 linalg/dense/MatrixMultiply_EckitLinalg.cc
 linalg/fft.h
+linalg/fft/Backend.h
+linalg/fft/Backend.cc
 linalg/fft/FFT.h
 linalg/fft/FFTW.cc
+linalg/fft/FFTWMeasure.h
+linalg/fft/FFTWMeasure.cc
+linalg/fft/FFTWPlans.h
+linalg/fft/FFTWPlans.cc
+linalg/fft/MKL.h
+linalg/fft/MKL.cc
 linalg/fft/pocketfft.cc
+linalg/fft/VendorTraps.h
 )
 
 
@@ -1033,6 +1042,9 @@ ecbuild_add_library( TARGET atlas
     $<${atlas_HAVE_ACC}:atlas_acc_support>
     ${CGAL_LIBRARIES}
     ${FFTW_LIBRARIES}
+    ${FFTW_THREADS_LIBRARIES}
+    ${FFTW_SINGLE_LIBRARIES}
+    ${ATLAS_MKL_FFT_LIBRARIES}
     ${PROJ_LIBRARIES}
     ${QHULL_LIBRARIES}
 
@@ -1054,6 +1066,7 @@ ecbuild_add_library( TARGET atlas
   PRIVATE_INCLUDES
     ${CGAL_INCLUDE_DIRS}
     ${FFTW_INCLUDES}
+    ${ATLAS_MKL_FFT_INCLUDE_DIRS}
     ${POCKETFFT_INCLUDE_DIRS}
     ${PROJ_INCLUDE_DIRS}
 

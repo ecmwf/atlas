@@ -9,6 +9,7 @@
  */
 #pragma once
 
+#include "fft/Backend.h"
 #include "fft/FFT.h"
 
 namespace atlas::linalg {

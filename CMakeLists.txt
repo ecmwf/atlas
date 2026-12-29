@@ -25,9 +25,9 @@ set( ATLAS_BITS_LOCAL  32 CACHE STRING "bits used to define a local index (atlas
 # Required packages
 
 if( ATLAS_BITS_LOCAL MATCHES 64 )
-  ecbuild_find_package( NAME eckit VERSION 1.17.1 REQUIRED )
+  ecbuild_find_package( NAME eckit VERSION 1.29.2 REQUIRED )
 else()
-  ecbuild_find_package( NAME eckit VERSION 1.16 REQUIRED )
+  ecbuild_find_package( NAME eckit VERSION 1.29.2 REQUIRED )
 endif()
 
 ecbuild_debug( "   eckit_FEATURES : [${eckit_FEATURES}]" )
@@ -93,6 +93,7 @@ include( features/TESSELATION )
 include( features/GRIDTOOLS_STORAGE )
 include( features/ACC )
 include( features/EIGEN )
+include( features/MKL_FFT )
 include( features/PROJ )
 include( features/SANDBOX )
 include( features/CLANG_TIDY )
@@ -100,6 +101,8 @@ include( features/INCLUDE_WHAT_YOU_USE )
 include( features/INIT_SNAN )
 include( features/DOCS )
 include( features/ATLAS_RUN )
+
+include( atlas_fft_backends )
 
 ################################################################################
 # sources
